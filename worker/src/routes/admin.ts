@@ -32,7 +32,7 @@ const SESSION_COOKIE_NAME = 'ck_admin_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
-const MIN_PASSWORD_LENGTH = 14;
+const MIN_PASSWORD_LENGTH = 8;
 const REQUIRED_CSRF_HEADER = 'CaptainKashafAdmin';
 
 export function parseAllowedOrigins(env: Env, requestUrl: string): string[] {

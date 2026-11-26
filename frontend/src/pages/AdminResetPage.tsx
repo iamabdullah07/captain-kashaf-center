@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, KeyRound } from 'lucide-react';
-import { adminApi } from '../lib/api';
+import { adminApi, MIN_ADMIN_PASSWORD_LENGTH } from '../lib/api';
+import { PasswordInput } from '../components/PasswordInput';
 
 export function AdminResetPage() {
   const [searchParams] = useSearchParams();
@@ -21,8 +22,8 @@ export function AdminResetPage() {
       setError('Missing password reset token.');
       return;
     }
-    if (newPassword.length < 14) {
-      setError('New password must be at least 14 characters.');
+    if (newPassword.length < MIN_ADMIN_PASSWORD_LENGTH) {
+      setError(`New password must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (newPassword !== confirm) {
@@ -77,15 +78,14 @@ export function AdminResetPage() {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                New Password (minimum 14 characters)
+                New Password (minimum {MIN_ADMIN_PASSWORD_LENGTH} characters)
               </label>
-              <input
-                type="password"
+              <PasswordInput
                 required
-                minLength={14}
+                minLength={MIN_ADMIN_PASSWORD_LENGTH}
+                autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-[#0A1832] outline-none"
               />
             </div>
 
@@ -93,13 +93,12 @@ export function AdminResetPage() {
               <label className="block text-xs font-semibold text-slate-600 mb-1.5">
                 Confirm New Password
               </label>
-              <input
-                type="password"
+              <PasswordInput
                 required
-                minLength={14}
+                minLength={MIN_ADMIN_PASSWORD_LENGTH}
+                autoComplete="new-password"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-[#0A1832] outline-none"
               />
             </div>
 

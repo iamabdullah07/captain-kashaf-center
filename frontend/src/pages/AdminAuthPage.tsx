@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { KeyRound, Loader2, Lock, Mail, ShieldAlert } from 'lucide-react';
-import { adminApi, TURNSTILE_SITE_KEY } from '../lib/api';
+import { adminApi, MIN_ADMIN_PASSWORD_LENGTH, TURNSTILE_SITE_KEY } from '../lib/api';
+import { PasswordInput } from '../components/PasswordInput';
 import { TurnstileBox } from '../components/TurnstileBox';
 import { AdminDashboard } from './AdminDashboard';
 
@@ -79,8 +80,10 @@ export function AdminAuthPage() {
     }
 
     if (!initialized) {
-      if (password.length < 14) {
-        setError('Owner password must be at least 14 characters (a passphrase is recommended).');
+      if (password.length < MIN_ADMIN_PASSWORD_LENGTH) {
+        setError(
+          `Owner password must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters (a passphrase is recommended).`
+        );
         return;
       }
       if (password !== confirmPassword) {
@@ -153,7 +156,7 @@ export function AdminAuthPage() {
             <ShieldAlert className="w-4 h-4 text-[#D9A441] shrink-0 mt-0.5" />
             <span>
               First-time setup: enter the designated owner email and choose a strong password (minimum
-              14 characters). Sign-up locks permanently after this account is created.
+              {` ${MIN_ADMIN_PASSWORD_LENGTH} `}characters). Sign-up locks permanently after this account is created.
             </span>
           </div>
         )}
@@ -187,16 +190,14 @@ export function AdminAuthPage() {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                Password {!initialized && '(min 14 characters)'}
+                Password {!initialized && `(min ${MIN_ADMIN_PASSWORD_LENGTH} characters)`}
               </label>
-              <input
-                type="password"
+              <PasswordInput
                 required
-                minLength={initialized ? 1 : 14}
+                minLength={initialized ? 1 : MIN_ADMIN_PASSWORD_LENGTH}
                 autoComplete={initialized ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-[#0A1832] outline-none"
               />
             </div>
 
@@ -205,14 +206,12 @@ export function AdminAuthPage() {
                 <label className="block text-xs font-semibold text-slate-600 mb-1.5">
                   Confirm Password
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   required
-                  minLength={14}
+                  minLength={MIN_ADMIN_PASSWORD_LENGTH}
                   autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-[#0A1832] outline-none"
                 />
               </div>
             )}

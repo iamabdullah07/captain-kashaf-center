@@ -8,6 +8,7 @@ export const API_BASE_URL = (
 ).replace(/\/+$/, '');
 
 export const TURNSTILE_SITE_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
+export const MIN_ADMIN_PASSWORD_LENGTH = 8;
 const CSRF_HEADER_VALUE = 'CaptainKashafAdmin';
 
 export interface CreatedQrRecord {

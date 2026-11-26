@@ -77,4 +77,4 @@ A free-tier, privacy-focused QR code generator built with **React + Vite + Tailw
    - `VITE_API_URL` = `https://captain-kashaf-center.worker-hub.workers.dev`
    - `VITE_TURNSTILE_SITE_KEY` = your Cloudflare Turnstile Site Key (when ready to enable Turnstile)
 4. Trigger or push to `main` — `.github/workflows/deploy-pages.yml` builds and publishes `frontend/dist` automatically.
-5. Open `https://iamabdullah07.github.io/captain-kashaf-center/#/admin` once to set your owner password (at least 14 characters). Sign-up permanently locks afterward.
+5. Open `https://iamabdullah07.github.io/captain-kashaf-center/#/admin` once to set your owner password (at least 8 characters). Sign-up permanently locks afterward.

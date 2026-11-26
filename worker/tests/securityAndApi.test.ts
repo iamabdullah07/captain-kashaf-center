@@ -424,7 +424,7 @@ describe('Public API & Security Verification (Part D7)', () => {
     );
     expect(wrongEmail.status).toBe(403);
 
-    // Short password rejected
+    // Short password (< 8 characters) rejected
     const shortPass = await app.request(
       'https://worker.local/api/admin/signup',
       {
@@ -434,11 +434,12 @@ describe('Public API & Security Verification (Part D7)', () => {
           'X-Requested-With': CSRF,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ email: 'darkjutt7777@gmail.com', password: 'short' }),
+        body: JSON.stringify({ email: 'darkjutt7777@gmail.com', password: '1234567' }),
       },
       env
     );
     expect(shortPass.status).toBe(400);
+    expect(((await shortPass.json()) as { error?: string }).error).toContain('at least 8 characters');
 
     // Valid owner signup succeeds once
     const ownerSignup = await app.request(
@@ -744,7 +745,27 @@ describe('Public API & Security Verification (Part D7)', () => {
     );
     expect(expiredReset.status).toBe(400);
 
-    // Reset works once
+    // Short password (< 8 characters) rejected on reset without consuming token
+    const shortReset = await app.request(
+      'https://worker.local/api/admin/reset',
+      {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'X-Requested-With': CSRF,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          token: resetToken,
+          newPassword: 'Short7!',
+        }),
+      },
+      env
+    );
+    expect(shortReset.status).toBe(400);
+    expect(((await shortReset.json()) as { error?: string }).error).toContain('at least 8 characters');
+
+    // Reset works once with minimum 8-character password
     const resetOk = await app.request(
       'https://worker.local/api/admin/reset',
       {
@@ -756,7 +777,7 @@ describe('Public API & Security Verification (Part D7)', () => {
         },
         body: JSON.stringify({
           token: resetToken,
-          newPassword: 'Updated-Owner-Passphrase-2026!',
+          newPassword: 'Pass1234',
         }),
       },
       env
@@ -790,7 +811,7 @@ describe('Public API & Security Verification (Part D7)', () => {
     );
     expect(resetReuse.status).toBe(400);
 
-    // New password logs in cleanly from a fresh IP
+    // New 8-character password logs in cleanly from a fresh IP
     const loginNew = await app.request(
       'https://worker.local/api/admin/login',
       {
@@ -803,7 +824,7 @@ describe('Public API & Security Verification (Part D7)', () => {
         },
         body: JSON.stringify({
           email: 'darkjutt7777@gmail.com',
-          password: 'Updated-Owner-Passphrase-2026!',
+          password: 'Pass1234',
         }),
       },
       env
