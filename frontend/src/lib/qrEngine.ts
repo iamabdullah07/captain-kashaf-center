@@ -427,7 +427,7 @@ export function generateVerifiedQr(params: {
 /** Exports the QR code as an infinite-resolution vector PDF. */
 export async function downloadQrAsPdf(
   assets: GeneratedQrAssets,
-  filenameBase = 'captain-azhar-qr'
+  filenameBase = 'captain-kashaf-qr'
 ): Promise<void> {
   const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });

@@ -1,4 +1,4 @@
-name = "captain-azhar-center"
+name = "captain-kashaf-center"
 main = "src/index.ts"
 compatibility_date = "2025-11-01"
 workers_dev = true

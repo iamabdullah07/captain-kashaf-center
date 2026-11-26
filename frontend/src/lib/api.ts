@@ -3,7 +3,7 @@ import type { InputTab } from './fileCheck';
 export const API_BASE_URL = (
   import.meta.env.VITE_API_URL ||
   (import.meta.env.PROD
-    ? 'https://captain-azhar-center.kashaf-hub.workers.dev'
+    ? 'https://captain-kashaf-center.worker-hub.workers.dev'
     : 'http://127.0.0.1:8787')
 ).replace(/\/+$/, '');
 

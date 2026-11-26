@@ -41,11 +41,11 @@ A free-tier, privacy-focused QR code generator built with **React + Vite + Tailw
    ```
 3. Create the private R2 bucket and D1 database:
    ```bash
-   npx wrangler r2 bucket create captain-azhar-files
-   npx wrangler d1 create captain-azhar-db
+   npx wrangler r2 bucket create captain-kashaf-center
+   npx wrangler d1 create captain-kashaf-center-db
    ```
    Copy the `database_id` printed by Wrangler into `worker/wrangler.toml`.
-4. Update `ALLOWED_ORIGINS` and `FRONTEND_URL` in `worker/wrangler.toml` with your GitHub username and public repository name (currently configured for `https://iamabdullah07.github.io` and `https://iamabdullah07.github.io/captain-azhar-center`).
+4. Update `ALLOWED_ORIGINS` and `FRONTEND_URL` in `worker/wrangler.toml` with your GitHub username and public repository name (currently configured for `https://iamabdullah07.github.io` and `https://iamabdullah07.github.io/captain-kashaf-center`).
 5. Apply D1 migrations remotely:
    ```bash
    npx wrangler d1 migrations apply DB --remote
@@ -68,13 +68,13 @@ A free-tier, privacy-focused QR code generator built with **React + Vite + Tailw
    ```bash
    npx wrangler deploy
    ```
-   The Worker URL is `https://captain-azhar-center.kashaf-hub.workers.dev`.
+   The Worker URL is `https://captain-kashaf-center.worker-hub.workers.dev`.
 
 ### 2. GitHub Pages Frontend (`frontend/`)
 1. Push this project to a **public** GitHub repository named `captain-azhar-center`.
 2. In GitHub: **Settings &rarr; Pages &rarr; Source**, select **GitHub Actions**.
 3. In GitHub: **Settings &rarr; Secrets and variables &rarr; Actions &rarr; Variables**, add:
-   - `VITE_API_URL` = `https://captain-azhar-center.kashaf-hub.workers.dev`
+   - `VITE_API_URL` = `https://captain-kashaf-center.worker-hub.workers.dev`
    - `VITE_TURNSTILE_SITE_KEY` = your Cloudflare Turnstile Site Key (when ready to enable Turnstile)
 4. Trigger or push to `main` — `.github/workflows/deploy-pages.yml` builds and publishes `frontend/dist` automatically.
-5. Open `https://iamabdullah07.github.io/captain-azhar-center/#/admin` once to set your owner password (at least 14 characters). Sign-up permanently locks afterward.
+5. Open `https://iamabdullah07.github.io/captain-kashaf-center/#/admin` once to set your owner password (at least 14 characters). Sign-up permanently locks afterward.
