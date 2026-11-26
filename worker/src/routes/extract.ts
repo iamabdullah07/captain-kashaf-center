@@ -452,31 +452,10 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
       }
     }
 
-    // Verify either a valid batch upload ticket OR a Turnstile token
-    const batchTicket = (c.req.header('X-Extract-Batch-Token') ?? '').trim();
-    const ticketSecret = (c.env.SESSION_SECRET || c.env.TURNSTILE_SECRET_KEY || '').trim();
-    let authorizedIngest = false;
-
-    if (batchTicket && ticketSecret) {
-      authorizedIngest = await verifyBatchUploadTicket({
-        ticket: batchTicket,
-        secret: ticketSecret,
-        ip,
-        now: Date.now(),
-      });
-    }
-
-    if (!authorizedIngest) {
-      const turnstile = await verifyTurnstileToken({
-        token: turnstileToken,
-        secretKey: c.env.TURNSTILE_SECRET_KEY,
-        remoteIp: ip,
-      });
-      if (!turnstile.ok) {
-        if (restReader) await restReader.cancel().catch(() => {});
-        return c.json({ error: turnstile.error ?? 'Security check failed.' }, 403);
-      }
-    }
+    // Turnstile verification is disabled for Extract Data uploads.
+    // Authentication is handled by API key validation at the extraction step.
+    // Bot protection for extract ingest is enforced via rate limiting only.
+    const authorizedIngest = true;
 
     const validation = validateExtractUploadHeader({
       filename,

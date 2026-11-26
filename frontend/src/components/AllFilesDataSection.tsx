@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import {
   extractApi,
-  TURNSTILE_SITE_KEY,
   type ExtractConfigResponse,
   type ExtractedIdType,
   type GeminiModelOption,
@@ -62,7 +61,6 @@ import {
   preparePdfExtractionPages,
 } from '../lib/pdfClient';
 import { unpackZipInBrowser } from '../lib/zipClient';
-import { TurnstileBox } from './TurnstileBox';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -124,9 +122,6 @@ export function AllFilesDataSection() {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [integrityWarning, setIntegrityWarning] = useState<string | null>(null);
   const [skippedNotices, setSkippedNotices] = useState<string[]>([]);
-
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [tickNow, setTickNow] = useState<number>(() => Date.now());
@@ -461,7 +456,7 @@ export function AllFilesDataSection() {
           );
           return await extractApi.ingestFileWithProgress({
             file: job.file,
-            turnstileToken: batchTicket ? '' : turnstileToken,
+            turnstileToken: '',
             batchTicket,
             onProgress: (pct) => {
               setRows((prev) =>
@@ -575,7 +570,7 @@ export function AllFilesDataSection() {
         return [job.jobId];
       }
     },
-    [executeIngestedJob, loadThumbnailFromServerIfNeeded, turnstileToken]
+    [executeIngestedJob, loadThumbnailFromServerIfNeeded]
   );
 
   const prepareFilesToJobs = useCallback(
@@ -761,11 +756,6 @@ export function AllFilesDataSection() {
     }
     if (validFiles.length === 0) return;
 
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
-      setBannerError('Please complete the security verification check before uploading.');
-      return;
-    }
-
     if (configLoaded && config.activeKeyCount === 0) {
       setBannerError(
         'No Gemini API keys are configured on the server yet. Please add at least one key in the Admin Dashboard.'
@@ -774,17 +764,6 @@ export function AllFilesDataSection() {
     }
 
     let batchTicket = '';
-    try {
-      if (TURNSTILE_SITE_KEY) {
-        batchTicket = await extractApi.createSession(turnstileToken);
-        batchTicketRef.current = batchTicket;
-        setTurnstileResetKey((k) => k + 1);
-      }
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Security verification failed.');
-      setTurnstileResetKey((k) => k + 1);
-      return;
-    }
 
     const batchStart = Date.now();
     setBatchStartedAt((prev) => prev ?? batchStart);
@@ -1349,8 +1328,6 @@ export function AllFilesDataSection() {
             </div>
           </div>
         </div>
-
-        <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileResetKey} />
 
         {bannerError && (
           <div className="flex items-start gap-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-3 text-xs sm:text-sm">
