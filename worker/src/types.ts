@@ -23,6 +23,7 @@ export interface Env {
 
 export type ItemType = 'link' | 'image' | 'document' | 'video';
 export type ItemStatus = 'active' | 'removed' | 'blocked';
+export type ReportStatus = 'open' | 'reviewing' | 'resolved' | 'dismissed';
 
 export interface LinkFileRow {
   id: string;
@@ -36,6 +37,8 @@ export interface LinkFileRow {
   delete_token_hash: string | null;
   status: ItemStatus;
   removed_reason: string | null;
+  access_count?: number;
+  last_accessed_at?: number | null;
 }
 
 export interface AdminUserRow {
@@ -46,12 +49,24 @@ export interface AdminUserRow {
   created_at: number;
 }
 
+export interface AdminSessionRow {
+  token_hash: string;
+  created_at: number;
+  expires_at: number;
+  last_seen_at: number | null;
+  label: string | null;
+}
+
 export interface StorageStatsRow {
   id: number;
   total_bytes: number;
   trigger_pct: number;
   target_pct: number;
   expire_links_months: number | null;
+  retention_image_days: number | null;
+  retention_document_days: number | null;
+  retention_video_days: number | null;
+  retention_link_days: number | null;
   cleanup_lock_until: number;
   last_alert_at: number;
 }
@@ -71,6 +86,9 @@ export interface ReportRow {
   reason: string;
   time: number;
   resolved: number;
+  status: ReportStatus;
+  notes: string | null;
+  updated_at: number | null;
 }
 
 export interface GeminiApiKeyRow {

@@ -23,6 +23,7 @@ import {
   purgeShortLinkCache,
   runStorageCleanup,
 } from '../services/cleanup';
+import { recordDailyStorageSnapshot, recordItemAccess } from '../services/analytics';
 import { renderStatusHtml } from '../views/statusPages';
 import { renderOfficeViewerHtml, type OfficeExtension } from '../views/officeViewer';
 
@@ -113,11 +114,12 @@ function buildShortUrl(reqUrl: string, id: string): string {
   return `${url.origin}/f/${id}`;
 }
 
-function runInBackground(c: Context<{ Bindings: Env }>, promise: Promise<unknown>): void {
+async function runInBackground(c: Context<{ Bindings: Env }>, promise: Promise<unknown>): Promise<void> {
   try {
     c.executionCtx.waitUntil(promise);
   } catch {
-    // No ExecutionContext in non-Worker test environments
+    // Wait deterministically in non-Worker test environments lacking ExecutionContext
+    await promise.catch(() => {});
   }
 }
 
@@ -845,8 +847,12 @@ export function createPublicRoutes() {
       originUrl,
     });
 
-    // Optional background 70% alert email
-    runInBackground(c, maybeSendStorageAlert(c.env, now));
+    // Optional background 70% alert email & daily storage snapshot
+    void runInBackground(c, maybeSendStorageAlert(c.env, now));
+    await runInBackground(
+      c,
+      getStorageStats(c.env.DB).then((s) => recordDailyStorageSnapshot(c.env.DB, s.total_bytes, now))
+    );
 
     // Optionally pre-reserve the next short ID for DocumentQrEditor so Generate needs zero extra /reserve round-trips
     let nextReservation:
@@ -1099,7 +1105,10 @@ export function createPublicRoutes() {
 
     if (cache && isGet && !rangeHeader && !downloadMode && !rawMode) {
       const cached = await cache.match(canonicalCacheUrl);
-      if (cached) return cached;
+      if (cached) {
+        await runInBackground(c, recordItemAccess(c.env.DB, id));
+        return cached;
+      }
     }
 
     const row = await c.env.DB
@@ -1174,6 +1183,9 @@ export function createPublicRoutes() {
       if (cache && isGet) {
         runInBackground(c, cache.put(canonicalCacheUrl, response.clone()));
       }
+      if (isGet) {
+        await runInBackground(c, recordItemAccess(c.env.DB, id, 'link'));
+      }
       return response;
     }
 
@@ -1231,6 +1243,9 @@ export function createPublicRoutes() {
 
       if (cache && isGet && !rangeHeader) {
         runInBackground(c, cache.put(canonicalCacheUrl, response.clone()));
+      }
+      if (isGet) {
+        await runInBackground(c, recordItemAccess(c.env.DB, id, row.type));
       }
       return response;
     }
@@ -1302,6 +1317,9 @@ export function createPublicRoutes() {
     // Edge cache canonical /f/:id files under 15 MB to reduce R2 read counts on heavily scanned QRs
     if (cache && isGet && !rawMode && !downloadMode && !officeExt && row.size_bytes <= 15 * 1024 * 1024) {
       runInBackground(c, cache.put(canonicalCacheUrl, response.clone()));
+    }
+    if (isGet && !isRawRoute) {
+      await runInBackground(c, recordItemAccess(c.env.DB, id, row.type));
     }
 
     return response;
@@ -1404,9 +1422,10 @@ export function createPublicRoutes() {
       return c.json({ error: 'Could not extract a valid QR short ID.' }, 400);
     }
 
+    const now = Date.now();
     await c.env.DB
-      .prepare('INSERT INTO reports (file_id, reason, time, resolved) VALUES (?, ?, ?, 0)')
-      .bind(fileId, reason, Date.now())
+      .prepare("INSERT INTO reports (file_id, reason, time, resolved, status, updated_at) VALUES (?, ?, ?, 0, 'open', ?)")
+      .bind(fileId, reason, now, now)
       .run();
 
     return c.json({ ok: true, message: 'Thank you. Your report has been logged for owner review.' }, 201);
