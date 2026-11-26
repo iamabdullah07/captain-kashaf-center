@@ -796,14 +796,20 @@ export interface IngestExtractResponse {
 export interface ExtractedDocumentRecord {
   pageNumber: number | null;
   name: string | null;
+  originalScriptName?: string;
   idNumber: string | null;
   idType: ExtractedIdType | null;
   nationality: string | null;
+  originalScriptNationality?: string;
+  mrzMismatch?: boolean;
+  mrzDocumentNumber?: string;
+  warnings?: string[];
   confidence: number | null;
 }
 
 export interface RunExtractResponse {
   ok: boolean;
+  jobId?: string;
   fileId: string;
   modelUsed: string;
   durationMs: number;
@@ -814,20 +820,14 @@ export interface RunExtractResponse {
   error?: string;
 }
 
-export interface RunBatchExtractResponse {
-  ok: boolean;
-  modelUsed: string;
-  durationMs: number;
-  tokenUsage?: { promptTokens: number; outputTokens: number; totalTokens: number };
-  quota?: PublicKeyQuotaSnapshot;
-  results: Array<{ fileId: string; documents: ExtractedDocumentRecord[] }>;
-  attempts: Array<{ model: string; status: 'ok' | 'retry' | 'failed'; reason?: string }>;
-  error?: string;
-}
-
-function buildExtractError(message: string, quota?: PublicKeyQuotaSnapshot): Error {
-  const err = new Error(message) as Error & { quota?: PublicKeyQuotaSnapshot };
+function buildExtractError(
+  message: string,
+  quota?: PublicKeyQuotaSnapshot,
+  status?: number
+): Error & { quota?: PublicKeyQuotaSnapshot; status?: number } {
+  const err = new Error(message) as Error & { quota?: PublicKeyQuotaSnapshot; status?: number };
   if (quota) err.quota = quota;
+  if (status !== undefined) err.status = status;
   return err;
 }
 
@@ -930,6 +930,7 @@ export const extractApi = {
   },
 
   runExtraction: async (params: {
+    jobId: string;
     fileId: string;
     accessToken: string;
     model: string;
@@ -943,6 +944,7 @@ export const extractApi = {
         'X-Extract-Token': params.accessToken,
       },
       body: JSON.stringify({
+        jobId: params.jobId,
         fileId: params.fileId,
         model: params.model,
         allowFallback: params.allowFallback,
@@ -951,32 +953,11 @@ export const extractApi = {
     });
     const data = (await res.json().catch(() => ({}))) as RunExtractResponse;
     if (!res.ok) {
-      throw buildExtractError(data.error || `Extraction failed (${res.status})`, data.quota);
-    }
-    return data;
-  },
-
-  runBatchExtraction: async (params: {
-    items: Array<{ fileId: string; accessToken: string }>;
-    model: string;
-    allowFallback: boolean;
-    excludeModels?: string[];
-  }): Promise<RunBatchExtractResponse> => {
-    const res = await fetchWithRetry(`${API_BASE_URL}/api/extract/run-batch`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        items: params.items,
-        model: params.model,
-        allowFallback: params.allowFallback,
-        excludeModels: params.excludeModels ?? [],
-      }),
-    });
-    const data = (await res.json().catch(() => ({}))) as RunBatchExtractResponse;
-    if (!res.ok) {
-      throw buildExtractError(data.error || `Batch extraction failed (${res.status})`, data.quota);
+      throw buildExtractError(
+        data.error || `Extraction failed (${res.status})`,
+        data.quota,
+        res.status
+      );
     }
     return data;
   },

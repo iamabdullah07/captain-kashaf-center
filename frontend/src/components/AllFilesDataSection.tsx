@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   AlertTriangle,
   Check,
@@ -8,10 +6,12 @@ import {
   Copy,
   FileArchive,
   FileText,
+  GitMerge,
   KeyRound,
   Loader2,
   Pencil,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -22,10 +22,8 @@ import {
   extractApi,
   TURNSTILE_SITE_KEY,
   type ExtractConfigResponse,
-  type ExtractedDocumentRecord,
   type ExtractedIdType,
   type GeminiModelOption,
-  type IngestedExtractItem,
   type PublicKeyQuotaSnapshot,
 } from '../lib/api';
 import {
@@ -38,13 +36,33 @@ import {
   getQuotaTubeTone,
   getShortModelBadge,
   loadExtractModelPrefs,
+  normalizeIdKeyForGrouping,
   saveExtractModelPrefs,
   type ExtractTableRow,
 } from '../lib/extractHelpers';
+import {
+  applyVerifiedExtractionResult,
+  buildExtractionCacheKey,
+  computeFileSha256Hex,
+  createConcurrencyLimiter,
+  DEFAULT_EXTRACTION_CONCURRENCY,
+  groupRowsByDocumentNumber,
+  mergeExtractRows,
+  resolveExtractionConcurrency,
+  runSingleJobWithRetry,
+  verifyBatchIntegrity,
+  type IntegrityCheckResult,
+  type SessionExtractionCache,
+} from '../lib/extractQueue';
 import { EXTRACT_UPLOAD_RULES, formatBytes, validateExtractFile } from '../lib/fileCheck';
+import {
+  clearPdfRenderCache,
+  isDisplayableImageMime,
+  optimizeImageForExtraction,
+  preparePdfExtractionPages,
+} from '../lib/pdfClient';
+import { unpackZipInBrowser } from '../lib/zipClient';
 import { TurnstileBox } from './TurnstileBox';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -67,112 +85,26 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-async function renderPdfPageThumbnail(blob: Blob, pageNumber = 1): Promise<string | null> {
-  try {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const task = pdfjsLib.getDocument({ data: bytes });
-    const pdf = await task.promise;
-    const targetPage = Math.min(Math.max(1, pageNumber), pdf.numPages);
-    const page = await pdf.getPage(targetPage);
-    const viewport = page.getViewport({ scale: 0.35 });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(48, Math.floor(viewport.width));
-    canvas.height = Math.max(48, Math.floor(viewport.height));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      await task.destroy().catch(() => {});
-      return null;
-    }
-    await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-    const dataUrl = canvas.toDataURL('image/png');
-    await task.destroy().catch(() => {});
-    return dataUrl;
-  } catch {
-    return null;
-  }
-}
-
-function getDisplayImagePreview(mimeType: string): boolean {
-  return mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp';
-}
-
-const MAX_BATCH_ITEMS = 4;
-const MAX_BATCH_INLINE_BYTES = Math.floor(3.2 * 1024 * 1024);
-const MAX_BATCH_PDF_BYTES = 1024 * 1024;
-const IMAGE_OPTIMIZE_MIN_BYTES = 900 * 1024;
-const IMAGE_OPTIMIZE_MAX_DIM = 1800;
-
-function isItemBatchEligible(item: IngestedExtractItem): boolean {
-  if (item.sizeBytes > MAX_BATCH_INLINE_BYTES) return false;
-  if (item.kind === 'image' || item.kind === 'text') return true;
-  return item.kind === 'pdf' && item.sizeBytes <= MAX_BATCH_PDF_BYTES;
-}
-
-function getPlaceholderKindForExt(ext: string): 'image' | 'pdf' | 'text' {
-  if (ext === 'pdf') return 'pdf';
-  if (ext === 'doc' || ext === 'docx' || ext === 'xlsx' || ext === 'csv' || ext === 'txt') {
-    return 'text';
-  }
-  return 'image';
-}
-
-/**
- * Downscales large JPEG/PNG/WEBP camera photos (> 900 KB) to <= 1800 px JPEG (q=0.88)
- * before upload to slash network + Gemini vision latency while keeping text crisp.
- */
-async function optimizeImageForExtraction(file: File): Promise<File> {
-  if (file.size <= IMAGE_OPTIMIZE_MIN_BYTES) return file;
-  if (!getDisplayImagePreview(file.type)) return file;
-  if (typeof createImageBitmap !== 'function') return file;
-
-  let bitmap: ImageBitmap | null = null;
-  try {
-    bitmap = await createImageBitmap(file);
-    const maxSide = Math.max(bitmap.width, bitmap.height);
-    if (maxSide <= 0) return file;
-
-    const scale = maxSide > IMAGE_OPTIMIZE_MAX_DIM ? IMAGE_OPTIMIZE_MAX_DIM / maxSide : 1;
-    const targetW = Math.max(1, Math.round(bitmap.width * scale));
-    const targetH = Math.max(1, Math.round(bitmap.height * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return file;
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88)
-    );
-    if (!blob || blob.size >= file.size * 0.9) return file;
-
-    const lower = file.name.toLowerCase();
-    const outName =
-      lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-        ? file.name
-        : file.name.replace(/\.[^.]+$/, '') + '.jpg';
-
-    return new File([blob], outName, {
-      type: 'image/jpeg',
-      lastModified: file.lastModified,
-    });
-  } catch {
-    return file;
-  } finally {
-    bitmap?.close();
-  }
+interface PreparedJob {
+  jobId: string;
+  displayOrder: number;
+  parentFileId: string;
+  parentFileName: string;
+  archivePath: string | null;
+  sourceArchive?: string;
+  pageNumber: number | null;
+  kind: 'image' | 'pdf' | 'text';
+  file: File;
+  contentSha256: string;
+  thumbnailUrl: string | null;
 }
 
 export function AllFilesDataSection() {
   const [config, setConfig] = useState<ExtractConfigResponse>({
     ok: true,
     maxPdfMb: 50,
-    concurrency: 5,
-    effectiveConcurrency: 5,
+    concurrency: DEFAULT_EXTRACTION_CONCURRENCY,
+    effectiveConcurrency: DEFAULT_EXTRACTION_CONCURRENCY,
     inlineThresholdMb: 4,
     activeKeyCount: 0,
     wordToPdfEnabled: false,
@@ -186,8 +118,11 @@ export function AllFilesDataSection() {
   const [allowFallback, setAllowFallback] = useState<boolean>(initialPrefs.allowFallback);
 
   const [rows, setRows] = useState<ExtractTableRow[]>([]);
+  const [selectedMergeIds, setSelectedMergeIds] = useState<Set<string>>(() => new Set());
+  const [preparingBatch, setPreparingBatch] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [integrityWarning, setIntegrityWarning] = useState<string | null>(null);
   const [skippedNotices, setSkippedNotices] = useState<string[]>([]);
 
   const [turnstileToken, setTurnstileToken] = useState('');
@@ -219,16 +154,26 @@ export function AllFilesDataSection() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<ExtractTableRow[]>([]);
   rowsRef.current = rows;
+
   const createdObjectUrlsRef = useRef<Set<string>>(new Set());
-  const pendingJobsRef = useRef<Array<{ rowId: string; item: IngestedExtractItem }>>([]);
-  const activeExtractionsRef = useRef<number>(0);
-  const activeUploadsRef = useRef<number>(0);
-  const coalesceTimerRef = useRef<number | null>(null);
+  const localFilesByJobIdRef = useRef<Map<string, File>>(new Map());
+  const sessionCacheRef = useRef<SessionExtractionCache>(new Map());
+  const nextDisplayOrderRef = useRef<number>(1);
+  const activeRunCountRef = useRef<number>(0);
+  const batchTicketRef = useRef<string>('');
 
   const modelPrefsRef = useRef({ selectedModel, allowFallback });
   modelPrefsRef.current = { selectedModel, allowFallback };
-  const effectiveConcurrencyRef = useRef<number>(config.effectiveConcurrency || 1);
-  effectiveConcurrencyRef.current = Math.max(1, config.effectiveConcurrency || 1);
+
+  const activeConcurrency = useMemo(() => {
+    const serverEff = config.effectiveConcurrency || DEFAULT_EXTRACTION_CONCURRENCY;
+    return resolveExtractionConcurrency(Math.max(DEFAULT_EXTRACTION_CONCURRENCY, serverEff));
+  }, [config.effectiveConcurrency]);
+
+  const modelsList: readonly GeminiModelOption[] = useMemo(
+    () => (config.models?.length ? config.models : DEFAULT_GEMINI_MODELS),
+    [config.models]
+  );
 
   useEffect(() => {
     saveExtractModelPrefs({ selectedModel, allowFallback });
@@ -261,10 +206,7 @@ export function AllFilesDataSection() {
 
   useEffect(() => {
     return () => {
-      if (coalesceTimerRef.current !== null) {
-        window.clearTimeout(coalesceTimerRef.current);
-        coalesceTimerRef.current = null;
-      }
+      clearPdfRenderCache();
       for (const u of createdObjectUrlsRef.current) {
         URL.revokeObjectURL(u);
       }
@@ -273,11 +215,12 @@ export function AllFilesDataSection() {
   }, []);
 
   const hasActiveWork = useMemo(
-    () => rows.some((r) => r.status === 'uploading' || r.status === 'extracting'),
-    [rows]
+    () =>
+      preparingBatch ||
+      rows.some((r) => r.status === 'queued' || r.status === 'uploading' || r.status === 'extracting'),
+    [preparingBatch, rows]
   );
 
-  // Live 250ms UI timer tick while any row is uploading or extracting
   useEffect(() => {
     if (!hasActiveWork) {
       if (batchStartedAt !== null && rows.length > 0 && batchFinishedAt === null) {
@@ -293,11 +236,15 @@ export function AllFilesDataSection() {
   }, [hasActiveWork, batchStartedAt, batchFinishedAt, rows.length]);
 
   const duplicateIds = useMemo(() => findDuplicateIdNumbers(rows), [rows]);
+  const documentGroups = useMemo(() => groupRowsByDocumentNumber(rows), [rows]);
 
-  const modelsList: readonly GeminiModelOption[] = useMemo(
-    () => (config.models?.length ? config.models : DEFAULT_GEMINI_MODELS),
-    [config.models]
-  );
+  const progressSummary = useMemo(() => {
+    const total = rows.length;
+    const done = rows.filter((r) => r.status === 'done').length;
+    const failed = rows.filter((r) => r.status === 'failed').length;
+    const settled = done + failed;
+    return { total, done, failed, settled };
+  }, [rows]);
 
   const markCopied = useCallback((key: string) => {
     setCopiedKey(key);
@@ -305,130 +252,6 @@ export function AllFilesDataSection() {
       setCopiedKey((prev) => (prev === key ? null : prev));
     }, 1500);
   }, []);
-
-  const loadThumbnailForItem = useCallback(
-    async (rowId: string, item: IngestedExtractItem, pageNumber = 1, localFile?: File) => {
-      try {
-        if (localFile && getDisplayImagePreview(localFile.type)) {
-          const objUrl = URL.createObjectURL(localFile);
-          createdObjectUrlsRef.current.add(objUrl);
-          setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, thumbnailUrl: objUrl } : r)));
-          return;
-        }
-        if (item.kind === 'image' && getDisplayImagePreview(item.mimeType)) {
-          const blob = await extractApi.fetchFileBlob(item.fileId, item.accessToken);
-          const objUrl = URL.createObjectURL(blob);
-          createdObjectUrlsRef.current.add(objUrl);
-          setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, thumbnailUrl: objUrl } : r)));
-          return;
-        }
-        if (item.kind === 'pdf') {
-          const blob = localFile ?? (await extractApi.fetchFileBlob(item.fileId, item.accessToken));
-          const dataUrl = await renderPdfPageThumbnail(blob, pageNumber);
-          if (dataUrl) {
-            setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, thumbnailUrl: dataUrl } : r)));
-          }
-        }
-      } catch {
-        // Fallback to clean icon badge
-      }
-    },
-    []
-  );
-
-  const applyExtractedDocsToRow = useCallback(
-    (params: {
-      rowId: string;
-      item: IngestedExtractItem;
-      documents: ExtractedDocumentRecord[];
-      modelUsed: string;
-      elapsed: number;
-      replaceExistingRowOnly?: boolean;
-    }) => {
-      const docs: ExtractedDocumentRecord[] =
-        params.documents.length > 0
-          ? params.documents
-          : [
-              {
-                pageNumber: null,
-                name: null,
-                idNumber: null,
-                idType: null,
-                nationality: null,
-                confidence: null,
-              },
-            ];
-
-      setRows((prev) => {
-        const idx = prev.findIndex((r) => r.rowId === params.rowId);
-        if (idx === -1) return prev;
-        const existing = prev[idx];
-        const nextTried = Array.from(new Set([...existing.triedModels, params.modelUsed]));
-
-        if (params.replaceExistingRowOnly || docs.length === 1) {
-          const matchedDoc =
-            existing.pageNumber !== null
-              ? docs.find((d) => d.pageNumber === existing.pageNumber) ?? docs[0]
-              : docs[0];
-          const updated: ExtractTableRow = {
-            ...existing,
-            status: 'done',
-            name: matchedDoc.name,
-            idNumber: matchedDoc.idNumber,
-            idType: matchedDoc.idType,
-            nationality: matchedDoc.nationality,
-            confidence: matchedDoc.confidence,
-            pageNumber: matchedDoc.pageNumber ?? existing.pageNumber,
-            modelUsed: params.modelUsed,
-            triedModels: nextTried,
-            errorMessage: null,
-            startedAt: null,
-            elapsedMs: params.elapsed,
-            manuallyEdited: false,
-          };
-          const copy = [...prev];
-          copy[idx] = updated;
-          return copy;
-        }
-
-        // Multi-document PDF or Word/Excel table: expand into separate rows in-place
-        const expandedRows: ExtractTableRow[] = docs.map((doc, docIdx) => {
-          const newId = docIdx === 0 ? existing.rowId : `row-${crypto.randomUUID()}`;
-          if (docIdx > 0 && params.item.kind === 'pdf' && doc.pageNumber) {
-            void loadThumbnailForItem(newId, params.item, doc.pageNumber);
-          }
-          return {
-            rowId: newId,
-            fileId: params.item.fileId,
-            accessToken: params.item.accessToken,
-            fileName: params.item.fileName,
-            mimeType: params.item.mimeType,
-            sizeBytes: params.item.sizeBytes,
-            kind: params.item.kind,
-            sourceArchive: params.item.sourceArchive,
-            pageNumber: doc.pageNumber,
-            thumbnailUrl: existing.thumbnailUrl,
-            status: 'done',
-            uploadProgress: 100,
-            name: doc.name,
-            idNumber: doc.idNumber,
-            idType: doc.idType,
-            nationality: doc.nationality,
-            confidence: doc.confidence,
-            modelUsed: params.modelUsed,
-            triedModels: nextTried,
-            errorMessage: null,
-            startedAt: null,
-            elapsedMs: params.elapsed,
-            manuallyEdited: false,
-          };
-        });
-
-        return [...prev.slice(0, idx), ...expandedRows, ...prev.slice(idx + 1)];
-      });
-    },
-    [loadThumbnailForItem]
-  );
 
   const applyQuotaFromError = useCallback((err: unknown) => {
     const attachedQuota = (err as { quota?: PublicKeyQuotaSnapshot } | null)?.quota;
@@ -444,77 +267,131 @@ export function AllFilesDataSection() {
       .catch(() => {});
   }, []);
 
-  const runSingleRowExtraction = useCallback(
+  const loadThumbnailFromServerIfNeeded = useCallback(
+    async (rowId: string, fileId: string, accessToken: string, mimeType: string) => {
+      if (!isDisplayableImageMime(mimeType)) return;
+      try {
+        const blob = await extractApi.fetchFileBlob(fileId, accessToken);
+        const objUrl = URL.createObjectURL(blob);
+        createdObjectUrlsRef.current.add(objUrl);
+        setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, thumbnailUrl: objUrl } : r)));
+      } catch {
+        // Icon badge fallback
+      }
+    },
+    []
+  );
+
+  /**
+   * Executes extraction for a single already-ingested jobId, verifying jobId round-trip,
+   * retrying up to 2 times with exponential backoff + jitter and 429/503 per-job fallback.
+   */
+  const executeIngestedJob = useCallback(
     async (params: {
-      rowId: string;
+      jobId: string;
       fileId: string;
       accessToken: string;
-      fileName: string;
-      mimeType: string;
-      sizeBytes: number;
-      kind: 'image' | 'pdf' | 'text';
-      sourceArchive?: string;
-      thumbnailUrl: string | null;
+      contentSha256: string;
       excludeModels?: string[];
       forceNextModel?: boolean;
       replaceExistingRowOnly?: boolean;
+      bypassCache?: boolean;
     }) => {
       const startTs = Date.now();
       const { selectedModel: modelChoice, allowFallback: fallbackEnabled } = modelPrefsRef.current;
       const effectiveModel = params.forceNextModel ? 'auto' : modelChoice;
       const effectiveFallback = params.forceNextModel ? true : fallbackEnabled;
+      const cacheKey = buildExtractionCacheKey({
+        contentSha256: params.contentSha256,
+        model: effectiveModel,
+        allowFallback: effectiveFallback,
+      });
+
+      if (!params.bypassCache && !params.forceNextModel && params.contentSha256) {
+        const cached = sessionCacheRef.current.get(cacheKey);
+        if (cached) {
+          const elapsed = Math.max(1, Date.now() - startTs);
+          setRows((prev) =>
+            applyVerifiedExtractionResult(prev, {
+              requestedJobId: params.jobId,
+              response: {
+                ok: true,
+                jobId: params.jobId,
+                fileId: params.fileId,
+                modelUsed: cached.modelUsed,
+                durationMs: elapsed,
+                quota: cached.quota,
+                documents: cached.documents,
+                attempts: [],
+              },
+              elapsedMs: elapsed,
+              replaceExistingRowOnly: params.replaceExistingRowOnly,
+            })
+          );
+          return;
+        }
+      }
 
       setRows((prev) =>
         prev.map((r) =>
-          r.rowId === params.rowId
+          r.jobId === params.jobId
             ? {
                 ...r,
+                fileId: params.fileId,
+                accessToken: params.accessToken,
                 status: 'extracting',
+                uploadProgress: 100,
                 errorMessage: null,
-                startedAt: startTs,
-                elapsedMs: 0,
+                startedAt: r.startedAt ?? startTs,
               }
             : r
         )
       );
 
       try {
-        const res = await extractApi.runExtraction({
-          fileId: params.fileId,
-          accessToken: params.accessToken,
-          model: effectiveModel,
+        const res = await runSingleJobWithRetry({
+          jobId: params.jobId,
+          initialModel: effectiveModel,
           allowFallback: effectiveFallback,
-          excludeModels: params.excludeModels,
+          availableModels: modelsList,
+          initialExcludeModels: params.excludeModels,
+          executeAttempt: ({ jobId, model, allowFallback: fb, excludeModels }) =>
+            extractApi.runExtraction({
+              jobId,
+              fileId: params.fileId,
+              accessToken: params.accessToken,
+              model,
+              allowFallback: fb,
+              excludeModels,
+            }),
         });
 
-        if (res.quota) {
-          setQuota(res.quota);
+        if (res.quota) setQuota(res.quota);
+
+        if (params.contentSha256) {
+          sessionCacheRef.current.set(cacheKey, {
+            modelUsed: res.modelUsed,
+            documents: res.documents,
+            quota: res.quota,
+          });
         }
 
         const elapsed = Math.max(1, Date.now() - startTs);
-        applyExtractedDocsToRow({
-          rowId: params.rowId,
-          item: {
-            fileId: params.fileId,
-            accessToken: params.accessToken,
-            fileName: params.fileName,
-            mimeType: params.mimeType,
-            sizeBytes: params.sizeBytes,
-            kind: params.kind,
-            sourceArchive: params.sourceArchive,
-          },
-          documents: res.documents,
-          modelUsed: res.modelUsed,
-          elapsed,
-          replaceExistingRowOnly: params.replaceExistingRowOnly,
-        });
+        setRows((prev) =>
+          applyVerifiedExtractionResult(prev, {
+            requestedJobId: params.jobId,
+            response: res,
+            elapsedMs: elapsed,
+            replaceExistingRowOnly: params.replaceExistingRowOnly,
+          })
+        );
       } catch (err) {
         const elapsed = Math.max(1, Date.now() - startTs);
         const message = err instanceof Error ? err.message : 'Extraction failed.';
         applyQuotaFromError(err);
         setRows((prev) =>
           prev.map((r) =>
-            r.rowId === params.rowId
+            r.jobId === params.jobId
               ? {
                   ...r,
                   status: 'failed',
@@ -527,207 +404,338 @@ export function AllFilesDataSection() {
         );
       }
     },
-    [applyExtractedDocsToRow, applyQuotaFromError]
+    [applyQuotaFromError, modelsList]
   );
 
-  const runBatchRowExtraction = useCallback(
-    async (jobs: Array<{ rowId: string; item: IngestedExtractItem }>) => {
-      if (jobs.length === 0) return;
+  /**
+   * Processes one prepared job end-to-end (upload -> extract) using pipelined upload/extract limiters
+   * so uploads for wave 2 overlap with Gemini extraction for wave 1 while bounding both at concurrency 8.
+   */
+  const processPreparedJob = useCallback(
+    async (
+      job: PreparedJob,
+      batchTicket: string,
+      submittedIds: Set<string>,
+      runUploadSlot: <T>(task: () => Promise<T>) => Promise<T>,
+      runExtractSlot: <T>(task: () => Promise<T>) => Promise<T>
+    ): Promise<string[]> => {
       const startTs = Date.now();
       const { selectedModel: modelChoice, allowFallback: fallbackEnabled } = modelPrefsRef.current;
-      const batchRowIds = new Set(jobs.map((j) => j.rowId));
+      const cacheKey = buildExtractionCacheKey({
+        contentSha256: job.contentSha256,
+        model: modelChoice,
+        allowFallback: fallbackEnabled,
+      });
 
-      setRows((prev) =>
-        prev.map((r) =>
-          batchRowIds.has(r.rowId)
-            ? {
-                ...r,
-                status: 'extracting',
-                errorMessage: null,
-                startedAt: startTs,
-                elapsedMs: 0,
-              }
-            : r
-        )
-      );
+      // Fast SHA-256 session cache hit (skip upload + Gemini call if identical bytes already extracted)
+      const cached = sessionCacheRef.current.get(cacheKey);
+      if (cached) {
+        const elapsed = Math.max(1, Date.now() - startTs);
+        setRows((prev) =>
+          applyVerifiedExtractionResult(prev, {
+            requestedJobId: job.jobId,
+            response: {
+              ok: true,
+              jobId: job.jobId,
+              fileId: 'cached',
+              modelUsed: cached.modelUsed,
+              durationMs: elapsed,
+              quota: cached.quota,
+              documents: cached.documents,
+              attempts: [],
+            },
+            elapsedMs: elapsed,
+          })
+        );
+        return [job.jobId];
+      }
 
       try {
-        const res = await extractApi.runBatchExtraction({
-          items: jobs.map((j) => ({ fileId: j.item.fileId, accessToken: j.item.accessToken })),
-          model: modelChoice,
-          allowFallback: fallbackEnabled,
-        });
-
-        if (res.quota) {
-          setQuota(res.quota);
-        }
-
-        const elapsed = Math.max(1, Date.now() - startTs);
-        const byFileId = new Map(res.results.map((r) => [r.fileId, r.documents]));
-        const missingJobs: Array<{ rowId: string; item: IngestedExtractItem }> = [];
-
-        for (const job of jobs) {
-          const docs = byFileId.get(job.item.fileId);
-          if (!docs) {
-            missingJobs.push(job);
-            continue;
-          }
-          applyExtractedDocsToRow({
-            rowId: job.rowId,
-            item: job.item,
-            documents: docs,
-            modelUsed: res.modelUsed,
-            elapsed,
-          });
-        }
-
-        if (missingJobs.length > 0) {
-          await Promise.all(
-            missingJobs.map((job) =>
-              runSingleRowExtraction({
-                rowId: job.rowId,
-                fileId: job.item.fileId,
-                accessToken: job.item.accessToken,
-                fileName: job.item.fileName,
-                mimeType: job.item.mimeType,
-                sizeBytes: job.item.sizeBytes,
-                kind: job.item.kind,
-                sourceArchive: job.item.sourceArchive,
-                thumbnailUrl: null,
-              })
-            )
-          );
-        }
-      } catch (err) {
-        applyQuotaFromError(err);
-        const message = err instanceof Error ? err.message : 'Batch extraction failed.';
-        const lower = message.toLowerCase();
-        const isHardStop =
-          !fallbackEnabled &&
-          (lower.includes('rate-limited') || lower.includes('quota') || lower.includes('no gemini api keys'));
-
-        if (isHardStop) {
-          const elapsed = Math.max(1, Date.now() - startTs);
+        const ingestRes = await runUploadSlot(async () => {
           setRows((prev) =>
             prev.map((r) =>
-              batchRowIds.has(r.rowId)
+              r.jobId === job.jobId
+                ? { ...r, status: 'uploading', uploadProgress: 0, errorMessage: null, startedAt: startTs }
+                : r
+            )
+          );
+          return await extractApi.ingestFileWithProgress({
+            file: job.file,
+            turnstileToken: batchTicket ? '' : turnstileToken,
+            batchTicket,
+            onProgress: (pct) => {
+              setRows((prev) =>
+                prev.map((r) => (r.jobId === job.jobId ? { ...r, uploadProgress: pct } : r))
+              );
+            },
+          });
+        });
+
+        if (ingestRes.skipped?.length) {
+          setSkippedNotices((prev) => [
+            ...prev,
+            ...ingestRes.skipped.map((s) => `${s.fileName}: ${s.reason}`),
+          ]);
+        }
+
+        const items = ingestRes.items ?? [];
+        if (items.length === 0) {
+          setRows((prev) =>
+            prev.map((r) =>
+              r.jobId === job.jobId
                 ? {
                     ...r,
                     status: 'failed',
-                    errorMessage: message,
+                    errorMessage: 'No supported content found.',
                     startedAt: null,
-                    elapsedMs: elapsed,
+                    elapsedMs: Math.max(1, Date.now() - startTs),
                   }
                 : r
             )
           );
-          return;
+          return [job.jobId];
         }
 
-        // Fall back gracefully to individual /api/extract/run calls on transient/size/parse errors
-        await Promise.all(
-          jobs.map((job) =>
-            runSingleRowExtraction({
-              rowId: job.rowId,
-              fileId: job.item.fileId,
-              accessToken: job.item.accessToken,
-              fileName: job.item.fileName,
-              mimeType: job.item.mimeType,
-              sizeBytes: job.item.sizeBytes,
-              kind: job.item.kind,
-              sourceArchive: job.item.sourceArchive,
-              thumbnailUrl: null,
+        if (items.length === 1) {
+          const item = items[0];
+          await runExtractSlot(() =>
+            executeIngestedJob({
+              jobId: job.jobId,
+              fileId: item.fileId,
+              accessToken: item.accessToken,
+              contentSha256: job.contentSha256,
             })
+          );
+          return [job.jobId];
+        }
+
+        // Rare multi-item server unpack (e.g., DOCX containing text + embedded images):
+        // Create distinct UUID jobIds for extra sub-items and extract each independently.
+        const subJobs = items.map((item, idx) => {
+          const subJobId = idx === 0 ? job.jobId : `job-${crypto.randomUUID()}`;
+          if (idx > 0) submittedIds.add(subJobId);
+          return { subJobId, idx, item };
+        });
+
+        setRows((prev) => {
+          const targetIdx = prev.findIndex((r) => r.jobId === job.jobId);
+          if (targetIdx === -1) return prev;
+          const baseRow = prev[targetIdx];
+          const expanded: ExtractTableRow[] = subJobs.map(({ subJobId, idx, item }) => ({
+            ...baseRow,
+            rowId: subJobId,
+            jobId: subJobId,
+            displayOrder: baseRow.displayOrder + idx * 0.01,
+            fileId: item.fileId,
+            accessToken: item.accessToken,
+            fileName: item.fileName,
+            mimeType: item.mimeType,
+            sizeBytes: item.sizeBytes,
+            kind: item.kind,
+            thumbnailUrl: idx === 0 ? baseRow.thumbnailUrl : null,
+            status: 'extracting',
+            uploadProgress: 100,
+          }));
+          return [...prev.slice(0, targetIdx), ...expanded, ...prev.slice(targetIdx + 1)];
+        });
+
+        const settledIds: string[] = [];
+        await Promise.allSettled(
+          subJobs.map(async ({ subJobId, idx, item }) => {
+            if (idx > 0 && item.kind === 'image') {
+              void loadThumbnailFromServerIfNeeded(subJobId, item.fileId, item.accessToken, item.mimeType);
+            }
+            await runExtractSlot(() =>
+              executeIngestedJob({
+                jobId: subJobId,
+                fileId: item.fileId,
+                accessToken: item.accessToken,
+                contentSha256: idx === 0 ? job.contentSha256 : '',
+              })
+            );
+            settledIds.push(subJobId);
+          })
+        );
+        return settledIds;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Upload failed.';
+        setRows((prev) =>
+          prev.map((r) =>
+            r.jobId === job.jobId
+              ? {
+                  ...r,
+                  status: 'failed',
+                  errorMessage: message,
+                  startedAt: null,
+                  elapsedMs: Math.max(1, Date.now() - startTs),
+                }
+              : r
           )
         );
+        return [job.jobId];
       }
     },
-    [applyExtractedDocsToRow, applyQuotaFromError, runSingleRowExtraction]
+    [executeIngestedJob, loadThumbnailFromServerIfNeeded, turnstileToken]
   );
 
-  const drainExtractionQueue = useCallback(
-    (forceFlushPartial = false) => {
-      const limit = effectiveConcurrencyRef.current;
+  const prepareFilesToJobs = useCallback(
+    async (validFiles: File[]): Promise<{ jobs: PreparedJob[]; skipped: string[] }> => {
+      const jobs: PreparedJob[] = [];
+      const skipped: string[] = [];
 
-      while (activeExtractionsRef.current < limit && pendingJobsRef.current.length > 0) {
-        const first = pendingJobsRef.current[0];
+      for (const topFile of validFiles) {
+        const parentFileId = `file-${crypto.randomUUID()}`;
+        const ext = topFile.name.split('.').pop()?.toLowerCase() ?? '';
 
-        // Non-batchable files (e.g. large multi-page PDFs) start immediately via Files API /run
-        if (!isItemBatchEligible(first.item)) {
-          pendingJobsRef.current.shift();
-          activeExtractionsRef.current += 1;
-          void runSingleRowExtraction({
-            rowId: first.rowId,
-            fileId: first.item.fileId,
-            accessToken: first.item.accessToken,
-            fileName: first.item.fileName,
-            mimeType: first.item.mimeType,
-            sizeBytes: first.item.sizeBytes,
-            kind: first.item.kind,
-            sourceArchive: first.item.sourceArchive,
-            thumbnailUrl: null,
-          }).finally(() => {
-            activeExtractionsRef.current = Math.max(0, activeExtractionsRef.current - 1);
-            drainExtractionQueue();
+        if (ext === 'zip') {
+          try {
+            const unpacked = await unpackZipInBrowser(topFile, config.maxPdfMb);
+            for (const notice of unpacked.skipped) {
+              skipped.push(`${notice.fileName}: ${notice.reason}`);
+            }
+
+            for (const entry of unpacked.entries) {
+              if (entry.kind === 'pdf') {
+                const pdfSha256 = await computeFileSha256Hex(entry.file);
+                const pages = await preparePdfExtractionPages({ file: entry.file, pdfSha256 });
+                for (const pg of pages) {
+                  const jobId = `job-${crypto.randomUUID()}`;
+                  const pageSha256 =
+                    pages.length === 1 ? pdfSha256 : await computeFileSha256Hex(pg.file);
+                  if (pg.thumbnailUrl) createdObjectUrlsRef.current.add(pg.thumbnailUrl);
+                  jobs.push({
+                    jobId,
+                    displayOrder: nextDisplayOrderRef.current++,
+                    parentFileId,
+                    parentFileName: topFile.name,
+                    archivePath: entry.archivePath,
+                    sourceArchive: entry.sourceArchive,
+                    pageNumber: pg.pageCount > 1 || pg.pageNumber === 1 ? pg.pageNumber : null,
+                    kind: pg.kind,
+                    file: pg.file,
+                    contentSha256: pageSha256,
+                    thumbnailUrl: pg.thumbnailUrl,
+                  });
+                }
+              } else if (entry.kind === 'image') {
+                const optimized = await optimizeImageForExtraction(entry.file);
+                const contentSha256 = await computeFileSha256Hex(optimized);
+                let thumb: string | null = null;
+                if (isDisplayableImageMime(optimized.type)) {
+                  thumb = URL.createObjectURL(optimized);
+                  createdObjectUrlsRef.current.add(thumb);
+                }
+                jobs.push({
+                  jobId: `job-${crypto.randomUUID()}`,
+                  displayOrder: nextDisplayOrderRef.current++,
+                  parentFileId,
+                  parentFileName: topFile.name,
+                  archivePath: entry.archivePath,
+                  sourceArchive: entry.sourceArchive,
+                  pageNumber: null,
+                  kind: 'image',
+                  file: optimized,
+                  contentSha256,
+                  thumbnailUrl: thumb,
+                });
+              } else {
+                const contentSha256 = await computeFileSha256Hex(entry.file);
+                jobs.push({
+                  jobId: `job-${crypto.randomUUID()}`,
+                  displayOrder: nextDisplayOrderRef.current++,
+                  parentFileId,
+                  parentFileName: topFile.name,
+                  archivePath: entry.archivePath,
+                  sourceArchive: entry.sourceArchive,
+                  pageNumber: null,
+                  kind: 'text',
+                  file: entry.file,
+                  contentSha256,
+                  thumbnailUrl: null,
+                });
+              }
+            }
+          } catch (err) {
+            skipped.push(
+              `${topFile.name}: ${err instanceof Error ? err.message : 'Unable to unpack ZIP archive.'}`
+            );
+          }
+          continue;
+        }
+
+        if (ext === 'pdf') {
+          const pdfSha256 = await computeFileSha256Hex(topFile);
+          const pages = await preparePdfExtractionPages({ file: topFile, pdfSha256 });
+          for (const pg of pages) {
+            const jobId = `job-${crypto.randomUUID()}`;
+            const pageSha256 =
+              pages.length === 1 ? pdfSha256 : await computeFileSha256Hex(pg.file);
+            if (pg.thumbnailUrl) createdObjectUrlsRef.current.add(pg.thumbnailUrl);
+            jobs.push({
+              jobId,
+              displayOrder: nextDisplayOrderRef.current++,
+              parentFileId,
+              parentFileName: topFile.name,
+              archivePath: null,
+              pageNumber: pg.pageNumber,
+              kind: pg.kind,
+              file: pg.file,
+              contentSha256: pageSha256,
+              thumbnailUrl: pg.thumbnailUrl,
+            });
+          }
+          continue;
+        }
+
+        if (
+          ext === 'jpg' ||
+          ext === 'jpeg' ||
+          ext === 'png' ||
+          ext === 'webp' ||
+          ext === 'heic' ||
+          ext === 'heif'
+        ) {
+          const optimized = await optimizeImageForExtraction(topFile);
+          const contentSha256 = await computeFileSha256Hex(optimized);
+          let thumb: string | null = null;
+          if (isDisplayableImageMime(optimized.type)) {
+            thumb = URL.createObjectURL(optimized);
+            createdObjectUrlsRef.current.add(thumb);
+          }
+          jobs.push({
+            jobId: `job-${crypto.randomUUID()}`,
+            displayOrder: nextDisplayOrderRef.current++,
+            parentFileId,
+            parentFileName: topFile.name,
+            archivePath: null,
+            pageNumber: null,
+            kind: 'image',
+            file: optimized,
+            contentSha256,
+            thumbnailUrl: thumb,
           });
           continue;
         }
 
-        // Gather consecutive batchable items up to MAX_BATCH_ITEMS and MAX_BATCH_INLINE_BYTES
-        const batch: Array<{ rowId: string; item: IngestedExtractItem }> = [];
-        let batchBytes = 0;
-        for (const candidate of pendingJobsRef.current) {
-          if (!isItemBatchEligible(candidate.item)) break;
-          if (batch.length >= MAX_BATCH_ITEMS) break;
-          if (batch.length > 0 && batchBytes + candidate.item.sizeBytes > MAX_BATCH_INLINE_BYTES) break;
-          batch.push(candidate);
-          batchBytes += candidate.item.sizeBytes;
-        }
-
-        const isFullBatch =
-          batch.length >= MAX_BATCH_ITEMS ||
-          (batch.length > 0 && batchBytes > MAX_BATCH_INLINE_BYTES * 0.8);
-
-        if (!forceFlushPartial && activeUploadsRef.current > 0 && !isFullBatch) {
-          if (coalesceTimerRef.current === null) {
-            coalesceTimerRef.current = window.setTimeout(() => {
-              coalesceTimerRef.current = null;
-              drainExtractionQueue(true);
-            }, 220);
-          }
-          break;
-        }
-
-        if (coalesceTimerRef.current !== null) {
-          window.clearTimeout(coalesceTimerRef.current);
-          coalesceTimerRef.current = null;
-        }
-
-        pendingJobsRef.current.splice(0, batch.length);
-        activeExtractionsRef.current += 1;
-
-        const runPromise =
-          batch.length >= 2
-            ? runBatchRowExtraction(batch)
-            : runSingleRowExtraction({
-                rowId: batch[0].rowId,
-                fileId: batch[0].item.fileId,
-                accessToken: batch[0].item.accessToken,
-                fileName: batch[0].item.fileName,
-                mimeType: batch[0].item.mimeType,
-                sizeBytes: batch[0].item.sizeBytes,
-                kind: batch[0].item.kind,
-                sourceArchive: batch[0].item.sourceArchive,
-                thumbnailUrl: null,
-              });
-
-        void runPromise.finally(() => {
-          activeExtractionsRef.current = Math.max(0, activeExtractionsRef.current - 1);
-          drainExtractionQueue();
+        // DOCX / DOC / XLSX / CSV / TXT
+        const contentSha256 = await computeFileSha256Hex(topFile);
+        jobs.push({
+          jobId: `job-${crypto.randomUUID()}`,
+          displayOrder: nextDisplayOrderRef.current++,
+          parentFileId,
+          parentFileName: topFile.name,
+          archivePath: null,
+          pageNumber: null,
+          kind: 'text',
+          file: topFile,
+          contentSha256,
+          thumbnailUrl: null,
         });
       }
+
+      return { jobs, skipped };
     },
-    [runBatchRowExtraction, runSingleRowExtraction]
+    [config.maxPdfMb]
   );
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
@@ -735,6 +743,7 @@ export function AllFilesDataSection() {
     if (picked.length === 0) return;
 
     setBannerError(null);
+    setIntegrityWarning(null);
     setSkippedNotices([]);
 
     const validFiles: File[] = [];
@@ -768,6 +777,7 @@ export function AllFilesDataSection() {
     try {
       if (TURNSTILE_SITE_KEY) {
         batchTicket = await extractApi.createSession(turnstileToken);
+        batchTicketRef.current = batchTicket;
         setTurnstileResetKey((k) => k + 1);
       }
     } catch (err) {
@@ -776,188 +786,160 @@ export function AllFilesDataSection() {
       return;
     }
 
-    const now = Date.now();
-    setBatchStartedAt((prev) => prev ?? now);
+    const batchStart = Date.now();
+    setBatchStartedAt((prev) => prev ?? batchStart);
     setBatchFinishedAt(null);
+    setPreparingBatch(true);
 
-    // Create initial uploading placeholder rows
-    const placeholders = validFiles.map((file) => {
-      const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-      const kind = getPlaceholderKindForExt(ext);
-      const rowId = `row-${crypto.randomUUID()}`;
-      let localThumb: string | null = null;
-      if (kind === 'image' && getDisplayImagePreview(file.type)) {
-        localThumb = URL.createObjectURL(file);
-        createdObjectUrlsRef.current.add(localThumb);
+    let prepared: { jobs: PreparedJob[]; skipped: string[] };
+    try {
+      prepared = await prepareFilesToJobs(validFiles);
+    } finally {
+      setPreparingBatch(false);
+    }
+
+    if (prepared.skipped.length > 0) {
+      setSkippedNotices((prev) => [...prev, ...prepared.skipped]);
+    }
+    if (prepared.jobs.length === 0) {
+      if (validationErrors.length === 0) {
+        setBannerError('No supported images, PDF pages, or readable documents were found.');
       }
-      const row: ExtractTableRow = {
-        rowId,
-        fileId: null,
-        accessToken: null,
-        fileName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        sizeBytes: file.size,
-        kind,
-        pageNumber: null,
-        thumbnailUrl: localThumb,
-        status: 'uploading',
-        uploadProgress: 0,
-        name: null,
-        idNumber: null,
-        idType: null,
-        nationality: null,
-        confidence: null,
-        modelUsed: null,
-        triedModels: [],
-        errorMessage: null,
-        startedAt: now,
-        elapsedMs: 0,
-        manuallyEdited: false,
-      };
-      return { file, row };
-    });
+      return;
+    }
 
-    setRows((prev) => [...prev, ...placeholders.map((p) => p.row)]);
+    // Store local files keyed by jobId so failed uploads can also be retried cleanly
+    for (const j of prepared.jobs) {
+      localFilesByJobIdRef.current.set(j.jobId, j.file);
+    }
 
-    // Upload files in bounded concurrency (4) and coalesce small inline items into fast batches
-    const uploadQueue = [...placeholders];
-    const uploadWorkerCount = Math.min(4, uploadQueue.length);
-    activeUploadsRef.current += uploadQueue.length;
+    // Create all rows immediately in Queued status, keyed by stable jobId and ordered by displayOrder
+    const queuedRows: ExtractTableRow[] = prepared.jobs.map((job) => ({
+      rowId: job.jobId,
+      jobId: job.jobId,
+      displayOrder: job.displayOrder,
+      parentFileId: job.parentFileId,
+      parentFileName: job.parentFileName,
+      archivePath: job.archivePath,
+      contentSha256: job.contentSha256,
+      fileId: null,
+      accessToken: null,
+      fileName: job.file.name,
+      mimeType: job.file.type || 'application/octet-stream',
+      sizeBytes: job.file.size,
+      kind: job.kind,
+      sourceArchive: job.sourceArchive,
+      pageNumber: job.pageNumber,
+      thumbnailUrl: job.thumbnailUrl,
+      status: 'queued',
+      uploadProgress: 0,
+      name: null,
+      idNumber: null,
+      idType: null,
+      nationality: null,
+      confidence: null,
+      modelUsed: null,
+      triedModels: [],
+      errorMessage: null,
+      startedAt: null,
+      elapsedMs: 0,
+      manuallyEdited: false,
+    }));
 
-    const runUploadWorker = async () => {
-      while (uploadQueue.length > 0) {
-        const current = uploadQueue.shift();
-        if (!current) break;
-        const { file, row } = current;
-        try {
-          const uploadFile = await optimizeImageForExtraction(file);
-          const ingestRes = await extractApi.ingestFileWithProgress({
-            file: uploadFile,
-            turnstileToken: batchTicket ? '' : turnstileToken,
+    setRows((prev) => [...prev, ...queuedRows].sort((a, b) => a.displayOrder - b.displayOrder));
+
+    const submittedIds = new Set(prepared.jobs.map((j) => j.jobId));
+    const settledIds: string[] = [];
+    const runUploadSlot = createConcurrencyLimiter(activeConcurrency);
+    const runExtractSlot = createConcurrencyLimiter(activeConcurrency);
+    activeRunCountRef.current += 1;
+
+    try {
+      await Promise.allSettled(
+        prepared.jobs.map(async (job) => {
+          const doneIds = await processPreparedJob(
+            job,
             batchTicket,
-            onProgress: (pct) => {
-              setRows((prev) =>
-                prev.map((r) => (r.rowId === row.rowId ? { ...r, uploadProgress: pct } : r))
-              );
-            },
-          });
-
-          if (ingestRes.skipped?.length) {
-            setSkippedNotices((prev) => [
-              ...prev,
-              ...ingestRes.skipped.map((s) => `${s.fileName}: ${s.reason}`),
-            ]);
-          }
-
-          const items = ingestRes.items ?? [];
-          if (items.length === 0) {
-            setRows((prev) =>
-              prev.map((r) =>
-                r.rowId === row.rowId
-                  ? {
-                      ...r,
-                      status: 'failed',
-                      errorMessage: 'No supported files found.',
-                      startedAt: null,
-                      elapsedMs: Date.now() - (r.startedAt ?? now),
-                    }
-                  : r
-              )
-            );
-            continue;
-          }
-
-          const itemRows: Array<{ item: IngestedExtractItem; newRow: ExtractTableRow }> = items.map(
-            (item, idx) => {
-              const id = idx === 0 ? row.rowId : `row-${crypto.randomUUID()}`;
-              return {
-                item,
-                newRow: {
-                  rowId: id,
-                  fileId: item.fileId,
-                  accessToken: item.accessToken,
-                  fileName: items.length === 1 ? file.name : item.fileName,
-                  mimeType: item.mimeType,
-                  sizeBytes: item.sizeBytes,
-                  kind: item.kind,
-                  sourceArchive: item.sourceArchive,
-                  pageNumber: null,
-                  thumbnailUrl: idx === 0 && items.length === 1 ? row.thumbnailUrl : null,
-                  status: 'extracting',
-                  uploadProgress: 100,
-                  name: null,
-                  idNumber: null,
-                  idType: null,
-                  nationality: null,
-                  confidence: null,
-                  modelUsed: null,
-                  triedModels: [],
-                  errorMessage: null,
-                  startedAt: Date.now(),
-                  elapsedMs: 0,
-                  manuallyEdited: false,
-                },
-              };
-            }
+            submittedIds,
+            runUploadSlot,
+            runExtractSlot
           );
+          settledIds.push(...doneIds);
+        })
+      );
 
-          setRows((prev) => {
-            const idx = prev.findIndex((r) => r.rowId === row.rowId);
-            if (idx === -1) return prev;
-            return [...prev.slice(0, idx), ...itemRows.map((x) => x.newRow), ...prev.slice(idx + 1)];
-          });
-
-          for (const { item, newRow } of itemRows) {
-            void loadThumbnailForItem(
-              newRow.rowId,
-              item,
-              1,
-              items.length === 1 && item.kind === 'pdf' ? file : undefined
-            );
-            pendingJobsRef.current.push({ rowId: newRow.rowId, item });
-          }
-        } catch (err) {
-          const message = err instanceof Error ? err.message : 'Upload failed.';
-          setRows((prev) =>
-            prev.map((r) =>
-              r.rowId === row.rowId
-                ? {
-                    ...r,
-                    status: 'failed',
-                    errorMessage: message,
-                    startedAt: null,
-                    elapsedMs: Date.now() - (r.startedAt ?? now),
-                  }
-                : r
-            )
-          );
-        } finally {
-          activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
-          drainExtractionQueue(activeUploadsRef.current === 0);
+      // Integrity check: verify set of submitted job IDs === set of settled job IDs
+      const integrity: IntegrityCheckResult = verifyBatchIntegrity(submittedIds, settledIds);
+      if (!integrity.ok) {
+        const parts: string[] = [];
+        if (integrity.missingIds.length > 0) {
+          parts.push(`${integrity.missingIds.length} missing (${integrity.missingIds.join(', ')})`);
         }
+        if (integrity.duplicateIds.length > 0) {
+          parts.push(`${integrity.duplicateIds.length} duplicate (${integrity.duplicateIds.join(', ')})`);
+        }
+        if (integrity.unexpectedIds.length > 0) {
+          parts.push(`${integrity.unexpectedIds.length} unexpected`);
+        }
+        setIntegrityWarning(
+          `Batch integrity check detected mismatched job results: ${parts.join('; ')}. Please retry any failed rows.`
+        );
       }
-    };
-
-    await Promise.all(Array.from({ length: uploadWorkerCount }, () => runUploadWorker()));
-    drainExtractionQueue(activeUploadsRef.current === 0);
+    } finally {
+      activeRunCountRef.current = Math.max(0, activeRunCountRef.current - 1);
+    }
   };
 
   const triggerReextract = async (row: ExtractTableRow, tryNextModel: boolean) => {
-    if (!row.fileId || !row.accessToken) return;
+    // If the file never finished uploading (no fileId yet), retry upload + extraction using stored local File
+    if (!row.fileId || !row.accessToken) {
+      const localFile = localFilesByJobIdRef.current.get(row.jobId);
+      if (!localFile) {
+        setBannerError('Original local file is no longer in memory; please re-upload it.');
+        return;
+      }
+      const syntheticJob: PreparedJob = {
+        jobId: row.jobId,
+        displayOrder: row.displayOrder,
+        parentFileId: row.parentFileId,
+        parentFileName: row.parentFileName,
+        archivePath: row.archivePath,
+        sourceArchive: row.sourceArchive,
+        pageNumber: row.pageNumber,
+        kind: row.kind,
+        file: localFile,
+        contentSha256: row.contentSha256,
+        thumbnailUrl: row.thumbnailUrl,
+      };
+      // Clear cache entry for this content so retry re-runs extraction freshly
+      const { selectedModel: modelChoice, allowFallback: fallbackEnabled } = modelPrefsRef.current;
+      sessionCacheRef.current.delete(
+        buildExtractionCacheKey({
+          contentSha256: row.contentSha256,
+          model: modelChoice,
+          allowFallback: fallbackEnabled,
+        })
+      );
+      await processPreparedJob(
+        syntheticJob,
+        batchTicketRef.current,
+        new Set([row.jobId]),
+        createConcurrencyLimiter(1),
+        createConcurrencyLimiter(1)
+      );
+      return;
+    }
+
     const excludeModels = tryNextModel ? row.triedModels : [];
-    await runSingleRowExtraction({
-      rowId: row.rowId,
+    await executeIngestedJob({
+      jobId: row.jobId,
       fileId: row.fileId,
       accessToken: row.accessToken,
-      fileName: row.fileName,
-      mimeType: row.mimeType,
-      sizeBytes: row.sizeBytes,
-      kind: row.kind,
-      sourceArchive: row.sourceArchive,
-      thumbnailUrl: row.thumbnailUrl,
+      contentSha256: row.contentSha256,
       excludeModels,
       forceNextModel: tryNextModel,
       replaceExistingRowOnly: true,
+      bypassCache: true,
     });
   };
 
@@ -980,10 +962,11 @@ export function AllFilesDataSection() {
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingRow) return;
-    const cleanName = editName.trim().toUpperCase() || null;
-    const cleanId = editIdNumber.replace(/[\s\-_]+/g, '').toUpperCase() || null;
-    const cleanNat = editNationality.trim().toUpperCase() || null;
-    const cleanType = cleanId ? (editIdType || editingRow.idType || 'national_id') : null;
+    // Preserve exact case & formatting on manual edits (only trim surrounding whitespace)
+    const cleanName = editName.trim();
+    const cleanId = editIdNumber.trim();
+    const cleanNat = editNationality.trim();
+    const cleanType = cleanId ? editIdType || editingRow.idType || 'national_id' : null;
 
     setRows((prev) =>
       prev.map((r) =>
@@ -1006,6 +989,13 @@ export function AllFilesDataSection() {
     if (!deleteConfirmRow) return;
     const target = deleteConfirmRow;
     setDeleteConfirmRow(null);
+    localFilesByJobIdRef.current.delete(target.jobId);
+    setSelectedMergeIds((prev) => {
+      if (!prev.has(target.rowId)) return prev;
+      const next = new Set(prev);
+      next.delete(target.rowId);
+      return next;
+    });
 
     const remainingWithSameFile = rowsRef.current.filter(
       (r) => r.rowId !== target.rowId && r.fileId && r.fileId === target.fileId
@@ -1013,7 +1003,6 @@ export function AllFilesDataSection() {
 
     setRows((prev) => prev.filter((r) => r.rowId !== target.rowId));
 
-    // Delete backend file only if no sibling row (from the same multi-page PDF) still uses it
     if (target.fileId && target.accessToken && remainingWithSameFile.length === 0) {
       await extractApi.deleteFile(target.fileId, target.accessToken).catch(() => {});
     }
@@ -1021,8 +1010,13 @@ export function AllFilesDataSection() {
 
   const handleClearAll = async () => {
     const current = rowsRef.current;
-    pendingJobsRef.current = [];
+    localFilesByJobIdRef.current.clear();
+    sessionCacheRef.current.clear();
+    clearPdfRenderCache();
+    setSelectedMergeIds(new Set());
+    setIntegrityWarning(null);
     if (current.length === 0) return;
+
     const uniqueFiles = new Map<string, string>();
     for (const r of current) {
       if (r.fileId && r.accessToken) uniqueFiles.set(r.fileId, r.accessToken);
@@ -1037,6 +1031,34 @@ export function AllFilesDataSection() {
         extractApi.deleteFile(fId, tok).catch(() => {})
       )
     );
+  };
+
+  const toggleMergeSelection = (rowId: string) => {
+    setSelectedMergeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowId)) {
+        next.delete(rowId);
+      } else {
+        next.add(rowId);
+      }
+      return next;
+    });
+  };
+
+  const handleMergeSelectedRows = () => {
+    if (selectedMergeIds.size < 2) return;
+    setRows((prev) => mergeExtractRows(prev, selectedMergeIds));
+    setSelectedMergeIds(new Set());
+  };
+
+  const handleMergeIdGroup = (groupRowIds: string[]) => {
+    if (groupRowIds.length < 2) return;
+    setRows((prev) => mergeExtractRows(prev, new Set(groupRowIds)));
+    setSelectedMergeIds((prev) => {
+      const next = new Set(prev);
+      for (const id of groupRowIds) next.delete(id);
+      return next;
+    });
   };
 
   const handleCopyColumn = async (col: 'name' | 'idNumber' | 'nationality') => {
@@ -1069,7 +1091,6 @@ export function AllFilesDataSection() {
     }
   };
 
-  // Batch timing calculations
   const totalBatchMs = useMemo(() => {
     if (batchStartedAt === null || rows.length === 0) return 0;
     const end = hasActiveWork ? tickNow : batchFinishedAt ?? tickNow;
@@ -1087,9 +1108,22 @@ export function AllFilesDataSection() {
     return row.triedModels.length < modelsList.length;
   };
 
+  const getStatusLabel = (row: ExtractTableRow): { text: string; badgeClass: string } => {
+    if (row.status === 'queued') {
+      return { text: 'Queued', badgeClass: 'bg-slate-100 text-slate-600' };
+    }
+    if (row.status === 'uploading' || row.status === 'extracting') {
+      return { text: 'Processing', badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200' };
+    }
+    if (row.status === 'failed') {
+      return { text: 'Failed', badgeClass: 'bg-rose-100 text-rose-700 border border-rose-200' };
+    }
+    return { text: 'Done', badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200' };
+  };
+
   return (
     <section className="max-w-5xl mx-auto px-4 sm:px-6 space-y-5">
-      {/* Top Bar: Model Selector + Batch Info */}
+      {/* Top Bar: Model Selector + Progress & Elapsed Timer */}
       <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <div>
@@ -1140,22 +1174,30 @@ export function AllFilesDataSection() {
             <Sparkles className="w-3.5 h-3.5 text-[#D9A441]" />
             Source: AI Vision Extraction
           </span>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
-            {rows.length} {rows.length === 1 ? 'File' : 'Files'}
+          <span
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold tabular-nums"
+            data-testid="extract-progress-count"
+          >
+            {progressSummary.total === 0
+              ? '0 Jobs'
+              : `${progressSummary.done} of ${progressSummary.total} done`}
+            {progressSummary.failed > 0 && (
+              <span className="text-rose-700">&middot; {progressSummary.failed} failed</span>
+            )}
           </span>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-bold tabular-nums">
             <Clock className="w-3.5 h-3.5 text-[#D9A441]" />
             {formatElapsedTimer(totalBatchMs)}
             {averagePerFileMs > 0 && (
               <span className="font-medium text-amber-700">
-                &middot; Avg {formatElapsedTimer(averagePerFileMs)}/file
+                &middot; Avg {formatElapsedTimer(averagePerFileMs)}/job
               </span>
             )}
           </span>
         </div>
       </div>
 
-      {/* Active API Key Usage & Quota Tube (Image 2 red box area) */}
+      {/* Active API Key Usage & Quota Tube */}
       {quota && (
         <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
@@ -1287,19 +1329,23 @@ export function AllFilesDataSection() {
         >
           <div className="space-y-2">
             <div className="w-11 h-11 rounded-xl bg-white border border-slate-200 shadow-xs flex items-center justify-center mx-auto text-[#0A1832]">
-              <Upload className="w-5 h-5" />
+              {preparingBatch ? (
+                <Loader2 className="w-5 h-5 animate-spin text-[#D9A441]" />
+              ) : (
+                <Upload className="w-5 h-5" />
+              )}
             </div>
             <div className="text-sm font-bold text-[#0A1832]">
-              Drop images, PDFs, ZIP archives, Word, or Excel/CSV documents here
+              {preparingBatch
+                ? 'Unpacking archives & preparing PDF pages...'
+                : 'Drop images, PDFs, ZIP archives, Word, or Excel/CSV documents here'}
             </div>
             <div className="text-xs text-slate-500">
               or click to select multiple files &middot; up to {config.maxPdfMb} MB per PDF/ZIP
             </div>
             <div className="text-[11px] text-slate-400">
-              Accepted: JPG, JPEG, PNG, WEBP, HEIC, PDF (multi-page), ZIP (nested supported), DOCX, DOC, XLSX, CSV, TXT
-              {config.effectiveConcurrency > 1
-                ? ` · Parallel concurrency: ${config.effectiveConcurrency}`
-                : ''}
+              Accepted: JPG, JPEG, PNG, WEBP, HEIC, PDF (1 job/page), ZIP (nested supported), DOCX, DOC, XLSX, CSV, TXT
+              {` · Parallel concurrency: ${activeConcurrency}`}
             </div>
           </div>
         </div>
@@ -1321,6 +1367,21 @@ export function AllFilesDataSection() {
           </div>
         )}
 
+        {integrityWarning && (
+          <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-4 py-3 text-xs sm:text-sm">
+            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+            <span className="flex-1">{integrityWarning}</span>
+            <button
+              type="button"
+              onClick={() => setIntegrityWarning(null)}
+              aria-label="Dismiss integrity warning"
+              className="text-amber-700 hover:text-amber-900 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {skippedNotices.length > 0 && (
           <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs space-y-1">
             <div className="font-bold">Some archive items were skipped:</div>
@@ -1336,7 +1397,7 @@ export function AllFilesDataSection() {
         )}
       </div>
 
-      {/* ALL FILES DATA Card (matches Screenshot 1 table styling) */}
+      {/* ALL FILES DATA Card */}
       <div className="bg-white rounded-2xl border-2 border-emerald-200/80 shadow-xs p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -1347,7 +1408,17 @@ export function AllFilesDataSection() {
           </div>
 
           {rows.length > 0 && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedMergeIds.size >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleMergeSelectedRows}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-900 transition cursor-pointer"
+                >
+                  <GitMerge className="w-3.5 h-3.5" />
+                  <span>Merge Selected ({selectedMergeIds.size})</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleCopyAllRows}
@@ -1378,10 +1449,10 @@ export function AllFilesDataSection() {
         </div>
 
         <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
-          <table className="w-full text-left border-collapse min-w-[760px]">
+          <table className="w-full text-left border-collapse min-w-[820px]">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/60 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <th className="py-3 px-4 w-[180px]">IMAGE / FILE</th>
+                <th className="py-3 px-4 w-[215px]">IMAGE / FILE</th>
                 <th className="py-3 px-4">
                   <div className="inline-flex items-center gap-1.5">
                     <span>NAME</span>
@@ -1449,22 +1520,37 @@ export function AllFilesDataSection() {
                 </tr>
               ) : (
                 rows.map((row) => {
-                  const isBusy = row.status === 'uploading' || row.status === 'extracting';
-                  const liveMs = isBusy && row.startedAt ? Math.max(0, tickNow - row.startedAt) : row.elapsedMs;
-                  const isDuplicateId = Boolean(
-                    row.idNumber && duplicateIds.has(row.idNumber.trim().toUpperCase())
-                  );
+                  const isBusy =
+                    row.status === 'queued' || row.status === 'uploading' || row.status === 'extracting';
+                  const liveMs =
+                    (row.status === 'uploading' || row.status === 'extracting') && row.startedAt
+                      ? Math.max(0, tickNow - row.startedAt)
+                      : row.elapsedMs;
+                  const normalizedIdKey = normalizeIdKeyForGrouping(row.idNumber);
+                  const isDuplicateId = Boolean(normalizedIdKey && duplicateIds.has(normalizedIdKey));
+                  const groupRowIds = normalizedIdKey ? documentGroups.get(normalizedIdKey) : undefined;
+                  const statusInfo = getStatusLabel(row);
 
                   return (
                     <tr
                       key={row.rowId}
+                      data-job-id={row.jobId}
                       className={`group transition ${
                         row.status === 'failed' ? 'bg-rose-50/30' : 'hover:bg-slate-50/70'
                       }`}
                     >
                       {/* Col 1: IMAGE / FILE */}
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={selectedMergeIds.has(row.rowId)}
+                            onChange={() => toggleMergeSelection(row.rowId)}
+                            disabled={isBusy}
+                            title="Select row to merge manually"
+                            aria-label={`Select ${row.fileName} to merge`}
+                            className="w-3.5 h-3.5 accent-[#D9A441] rounded shrink-0 cursor-pointer disabled:opacity-40"
+                          />
                           <button
                             type="button"
                             onClick={() =>
@@ -1494,7 +1580,7 @@ export function AllFilesDataSection() {
                           <div className="min-w-0 max-w-[125px]">
                             <div
                               className="text-xs font-semibold text-[#0A1832] truncate"
-                              title={row.fileName}
+                              title={row.archivePath ? `${row.parentFileName} / ${row.archivePath}` : row.fileName}
                             >
                               {row.fileName}
                             </div>
@@ -1520,28 +1606,37 @@ export function AllFilesDataSection() {
 
                       {/* Col 2: NAME */}
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-semibold text-[#0A1832]">
-                            {row.status === 'uploading'
-                              ? `Uploading ${row.uploadProgress}%`
-                              : row.status === 'extracting'
-                              ? 'Extracting...'
-                              : row.name || '-'}
-                          </span>
-                          {row.name && (
-                            <button
-                              type="button"
-                              onClick={() => handleCopySingleValue(`cell:name:${row.rowId}`, row.name)}
-                              title="Copy name"
-                              aria-label="Copy name"
-                              className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
-                            >
-                              {copiedKey === `cell:name:${row.rowId}` ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-[#0A1832]">
+                              {row.status === 'queued'
+                                ? 'Queued...'
+                                : row.status === 'uploading'
+                                ? `Uploading ${row.uploadProgress}%`
+                                : row.status === 'extracting'
+                                ? 'Processing...'
+                                : row.name || '-'}
+                            </span>
+                            {row.name && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopySingleValue(`cell:name:${row.rowId}`, row.name)}
+                                title="Copy name"
+                                aria-label="Copy name"
+                                className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
+                              >
+                                {copiedKey === `cell:name:${row.rowId}` ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          {row.originalScriptName && (
+                            <div className="text-[11px] text-slate-500" dir="auto">
+                              {row.originalScriptName}
+                            </div>
                           )}
                         </div>
                       </td>
@@ -1570,11 +1665,30 @@ export function AllFilesDataSection() {
                             )}
                           </div>
 
-                          {isDuplicateId && (
+                          {isDuplicateId && groupRowIds && (
                             <div className="flex items-center gap-1 flex-wrap">
                               <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
                                 <AlertTriangle className="w-2.5 h-2.5" />
-                                Duplicate ID
+                                Same ID ({groupRowIds.length})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleMergeIdGroup(groupRowIds)}
+                                className="text-[10px] font-bold text-amber-900 underline hover:text-[#0A1832] cursor-pointer"
+                              >
+                                Merge
+                              </button>
+                            </div>
+                          )}
+
+                          {row.mrzMismatch && (
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800"
+                                title={row.warnings?.join('; ')}
+                              >
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                MRZ mismatch ({row.mrzDocumentNumber})
                               </span>
                             </div>
                           )}
@@ -1583,26 +1697,33 @@ export function AllFilesDataSection() {
 
                       {/* Col 4: NATIONALITY */}
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-medium text-slate-700">
-                            {row.nationality || '-'}
-                          </span>
-                          {row.nationality && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopySingleValue(`cell:nat:${row.rowId}`, row.nationality)
-                              }
-                              title="Copy nationality"
-                              aria-label="Copy nationality"
-                              className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
-                            >
-                              {copiedKey === `cell:nat:${row.rowId}` ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-slate-700">
+                              {row.nationality || '-'}
+                            </span>
+                            {row.nationality && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopySingleValue(`cell:nat:${row.rowId}`, row.nationality)
+                                }
+                                title="Copy nationality"
+                                aria-label="Copy nationality"
+                                className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
+                              >
+                                {copiedKey === `cell:nat:${row.rowId}` ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          {row.originalScriptNationality && (
+                            <div className="text-[11px] text-slate-500" dir="auto">
+                              {row.originalScriptNationality}
+                            </div>
                           )}
                         </div>
                       </td>
@@ -1611,24 +1732,29 @@ export function AllFilesDataSection() {
                       <td className="py-3 px-4 text-right">
                         <div className="flex flex-col items-end gap-1.5">
                           <div className="inline-flex items-center gap-1.5">
-                            {/* Live timer & status */}
+                            {/* Per-row status + timer */}
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                                row.status === 'failed'
-                                  ? 'bg-rose-100 text-rose-700'
-                                  : isBusy
-                                  ? 'bg-amber-50 text-amber-800'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${statusInfo.badgeClass}`}
                               title={row.errorMessage ?? undefined}
                             >
-                              {isBusy && <Loader2 className="w-3 h-3 animate-spin" />}
-                              {row.status === 'failed'
-                                ? `Failed (${formatElapsedTimer(liveMs)})`
-                                : formatElapsedTimer(liveMs)}
+                              {(row.status === 'uploading' || row.status === 'extracting') && (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              )}
+                              <span>{statusInfo.text}</span>
+                              {liveMs > 0 && <span>({formatElapsedTimer(liveMs)})</span>}
                             </span>
 
-                            {/* Copy row horizontal */}
+                            {row.status === 'failed' && (
+                              <button
+                                type="button"
+                                onClick={() => handleRequestReextract(row, false)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>Retry</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => handleCopyRow(row)}
@@ -1648,23 +1774,17 @@ export function AllFilesDataSection() {
                               )}
                             </button>
 
-                            {/* Re-extract */}
                             <button
                               type="button"
                               onClick={() => handleRequestReextract(row, false)}
-                              disabled={isBusy || !row.fileId}
+                              disabled={isBusy || (!row.fileId && !localFilesByJobIdRef.current.has(row.jobId))}
                               title="Re-extract this file"
                               aria-label="Re-extract file"
-                              className={`p-1.5 rounded-lg border transition cursor-pointer disabled:opacity-40 ${
-                                row.status === 'failed'
-                                  ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 ring-2 ring-rose-200'
-                                  : 'border-transparent text-slate-600 hover:text-[#0A1832] hover:bg-slate-100'
-                              }`}
+                              className="p-1.5 rounded-lg border border-transparent text-slate-600 hover:text-[#0A1832] hover:bg-slate-100 transition cursor-pointer disabled:opacity-40"
                             >
                               <RefreshCw className={`w-4 h-4 ${isBusy ? 'animate-spin' : ''}`} />
                             </button>
 
-                            {/* Edit */}
                             <button
                               type="button"
                               onClick={() => openEditModal(row)}
@@ -1676,7 +1796,6 @@ export function AllFilesDataSection() {
                               <Pencil className="w-4 h-4" />
                             </button>
 
-                            {/* Delete */}
                             <button
                               type="button"
                               onClick={() => setDeleteConfirmRow(row)}
@@ -1688,7 +1807,6 @@ export function AllFilesDataSection() {
                             </button>
                           </div>
 
-                          {/* Model used + Try next model / error hint */}
                           <div className="flex items-center gap-2 text-[10px] text-slate-400">
                             {row.modelUsed && <span>{getShortModelBadge(row.modelUsed)}</span>}
                             {row.manuallyEdited && (
@@ -1749,13 +1867,13 @@ export function AllFilesDataSection() {
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Full Name (Latin Uppercase)
+                  Full Name
                 </label>
                 <input
                   type="text"
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  placeholder="e.g. MUHAMMAD ALI KHAN"
+                  placeholder="e.g. Muhammad Ali Khan"
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm text-[#0A1832] outline-none focus:border-[#0A1832]"
                 />
               </div>
@@ -1793,13 +1911,13 @@ export function AllFilesDataSection() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Nationality
+                  Nationality / Country
                 </label>
                 <input
                   type="text"
                   value={editNationality}
                   onChange={(e) => setEditNationality(e.target.value)}
-                  placeholder="e.g. PAKISTANI"
+                  placeholder="e.g. Pakistan"
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm text-[#0A1832] outline-none focus:border-[#0A1832]"
                 />
               </div>

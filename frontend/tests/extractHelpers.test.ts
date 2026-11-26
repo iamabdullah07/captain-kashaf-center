@@ -41,17 +41,17 @@ describe('Phase 2-4 Frontend Extract Helpers & Validation', () => {
     expect(formatElapsedTimer(125000)).toBe('2:05');
 
     const rows = [
-      { name: 'ALI KHAN', idNumber: 'AB123456', nationality: 'PAKISTANI' },
-      { name: null, idNumber: 'CD998877', nationality: 'INDIAN' },
-      { name: 'ZAINAB', idNumber: 'AB123456', nationality: null },
+      { name: 'Ali Khan', idNumber: 'AB-123 456', nationality: 'Pakistan' },
+      { name: '', idNumber: 'CD998877', nationality: 'United States' },
+      { name: 'Zainab', idNumber: 'AB123456', nationality: 'Pakistani' },
     ];
 
-    expect(formatColumnCopyText(rows, 'name')).toBe('ALI KHAN\n-\nZAINAB');
-    expect(formatColumnCopyText(rows, 'idNumber')).toBe('AB123456\nCD998877\nAB123456');
-    expect(formatColumnCopyText(rows, 'nationality')).toBe('PAKISTANI\nINDIAN\n-');
+    expect(formatColumnCopyText(rows, 'name')).toBe('Ali Khan\n-\nZainab');
+    expect(formatColumnCopyText(rows, 'idNumber')).toBe('AB-123 456\nCD998877\nAB123456');
+    expect(formatColumnCopyText(rows, 'nationality')).toBe('Pakistan\nUnited States\nPakistani');
 
-    expect(formatRowCopyText(rows[0])).toBe('ALI KHAN\tAB123456\tPAKISTANI');
-    expect(formatRowCopyText(rows[1])).toBe('-\tCD998877\tINDIAN');
+    expect(formatRowCopyText(rows[0])).toBe('Ali Khan\tAB-123 456\tPakistan');
+    expect(formatRowCopyText(rows[1])).toBe('-\tCD998877\tUnited States');
 
     const dups = findDuplicateIdNumbers(rows);
     expect(dups.has('AB123456')).toBe(true);

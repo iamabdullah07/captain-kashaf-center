@@ -1,9 +1,15 @@
 import type { ExtractedIdType } from './api';
 
-export type ExtractRowStatus = 'uploading' | 'extracting' | 'done' | 'failed';
+export type ExtractRowStatus = 'queued' | 'uploading' | 'extracting' | 'done' | 'failed';
 
 export interface ExtractTableRow {
   rowId: string;
+  jobId: string;
+  displayOrder: number;
+  parentFileId: string;
+  parentFileName: string;
+  archivePath: string | null;
+  contentSha256: string;
   fileId: string | null;
   accessToken: string | null;
   fileName: string;
@@ -16,9 +22,14 @@ export interface ExtractTableRow {
   status: ExtractRowStatus;
   uploadProgress: number;
   name: string | null;
+  originalScriptName?: string;
   idNumber: string | null;
   idType: ExtractedIdType | null;
   nationality: string | null;
+  originalScriptNationality?: string;
+  mrzMismatch?: boolean;
+  mrzDocumentNumber?: string;
+  warnings?: string[];
   confidence: number | null;
   modelUsed: string | null;
   triedModels: string[];
@@ -129,6 +140,12 @@ export function formatRowCopyText(
   ].join('\t');
 }
 
+export function normalizeIdKeyForGrouping(idNumber: string | null | undefined): string {
+  const raw = idNumber?.trim() ?? '';
+  if (!raw || raw === '-') return '';
+  return raw.replace(/[\s\-–—_.]+/g, '').toUpperCase();
+}
+
 /**
  * Returns the set of normalized ID numbers that appear in two or more rows.
  */
@@ -137,8 +154,8 @@ export function findDuplicateIdNumbers(
 ): Set<string> {
   const counts = new Map<string, number>();
   for (const row of rows) {
-    const val = row.idNumber?.trim().toUpperCase();
-    if (!val || val === '-') continue;
+    const val = normalizeIdKeyForGrouping(row.idNumber);
+    if (!val) continue;
     counts.set(val, (counts.get(val) ?? 0) + 1);
   }
   const duplicates = new Set<string>();
