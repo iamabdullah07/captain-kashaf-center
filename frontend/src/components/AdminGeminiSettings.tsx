@@ -1,22 +1,36 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   Eye,
   EyeOff,
+  FlaskConical,
   KeyRound,
   Plus,
   RefreshCw,
   ShieldAlert,
   Sliders,
   Trash2,
+  XCircle,
 } from 'lucide-react';
-import { adminApi, type AdminGeminiKeySummary } from '../lib/api';
+import {
+  adminApi,
+  isAdminUnauthorizedError,
+  type AdminGeminiKeySummary,
+  type GeminiKeyTestResponse,
+} from '../lib/api';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface AdminGeminiSettingsProps {
   onNotice: (msg: string | null) => void;
   onError: (msg: string | null) => void;
+  onSessionExpired?: () => void;
 }
 
-export function AdminGeminiSettings({ onNotice, onError }: AdminGeminiSettingsProps) {
+export function AdminGeminiSettings({
+  onNotice,
+  onError,
+  onSessionExpired,
+}: AdminGeminiSettingsProps) {
   const [loading, setLoading] = useState(true);
   const [keys, setKeys] = useState<AdminGeminiKeySummary[]>([]);
   const [maxKeysLimit, setMaxKeysLimit] = useState(20);
@@ -27,11 +41,27 @@ export function AdminGeminiSettings({ onNotice, onError }: AdminGeminiSettingsPr
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [addingKey, setAddingKey] = useState(false);
 
+  const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, GeminiKeyTestResponse>>({});
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<AdminGeminiKeySummary | null>(null);
+  const [deletingKey, setDeletingKey] = useState(false);
+
   const [maxPdfMb, setMaxPdfMb] = useState(50);
   const [concurrency, setConcurrency] = useState(5);
   const [inlineThresholdMb, setInlineThresholdMb] = useState(4);
   const [dailyTokenBudget, setDailyTokenBudget] = useState(1_000_000);
   const [savingSettings, setSavingSettings] = useState(false);
+
+  const handleApiError = useCallback(
+    (err: unknown, fallbackMsg: string) => {
+      if (isAdminUnauthorizedError(err)) {
+        onSessionExpired?.();
+        return;
+      }
+      onError(err instanceof Error ? err.message : fallbackMsg);
+    },
+    [onError, onSessionExpired]
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -45,11 +75,11 @@ export function AdminGeminiSettings({ onNotice, onError }: AdminGeminiSettingsPr
       setInlineThresholdMb(res.inlineThresholdMb);
       setDailyTokenBudget(res.dailyTokenBudget ?? 1_000_000);
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed to load Gemini settings.');
+      handleApiError(err, 'Failed to load Gemini settings.');
     } finally {
       setLoading(false);
     }
-  }, [onError]);
+  }, [handleApiError]);
 
   useEffect(() => {
     void loadData();
@@ -70,9 +100,28 @@ export function AdminGeminiSettings({ onNotice, onError }: AdminGeminiSettingsPr
       onNotice(`Added Gemini API key (${res.key.maskedKey}).`);
       await loadData();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Could not add API key.');
+      handleApiError(err, 'Could not add API key.');
     } finally {
       setAddingKey(false);
+    }
+  };
+
+  const handleTestKey = async (key: AdminGeminiKeySummary) => {
+    onError(null);
+    onNotice(null);
+    setTestingKeyId(key.id);
+    try {
+      const res = await adminApi.testGeminiKey(key.id);
+      setTestResults((prev) => ({ ...prev, [key.id]: res }));
+      if (res.valid) {
+        onNotice(`${key.label} (${key.maskedKey}): ${res.message}`);
+      } else {
+        onError(`${key.label} (${key.maskedKey}): ${res.message}`);
+      }
+    } catch (err) {
+      handleApiError(err, 'Could not test Gemini key.');
+    } finally {
+      setTestingKeyId(null);
     }
   };
 
@@ -84,7 +133,7 @@ export function AdminGeminiSettings({ onNotice, onError }: AdminGeminiSettingsPr
       onNotice(`${key.label} ${key.enabled ? 'disabled' : 'enabled'}.`);
       await loadData();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Could not update key.');
+      handleApiError(err, 'Could not update key.');
     }
   };
 
@@ -96,19 +145,24 @@ export function AdminGeminiSettings({ onNotice, onError }: AdminGeminiSettingsPr
       onNotice(`Cleared cooldown for ${key.label}.`);
       await loadData();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Could not clear cooldown.');
+      handleApiError(err, 'Could not clear cooldown.');
     }
   };
 
-  const handleDeleteKey = async (key: AdminGeminiKeySummary) => {
+  const handleConfirmDeleteKey = async () => {
+    if (!confirmDeleteKey) return;
+    setDeletingKey(true);
     onError(null);
     onNotice(null);
     try {
-      await adminApi.deleteGeminiKey(key.id);
-      onNotice(`Removed ${key.label} (${key.maskedKey}).`);
+      await adminApi.deleteGeminiKey(confirmDeleteKey.id);
+      onNotice(`Removed ${confirmDeleteKey.label} (${confirmDeleteKey.maskedKey}).`);
+      setConfirmDeleteKey(null);
       await loadData();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Could not delete key.');
+      handleApiError(err, 'Could not delete key.');
+    } finally {
+      setDeletingKey(false);
     }
   };
 
@@ -127,7 +181,7 @@ export function AdminGeminiSettings({ onNotice, onError }: AdminGeminiSettingsPr
       onNotice('AI Extraction limits & concurrency saved.');
       await loadData();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Could not save extraction settings.');
+      handleApiError(err, 'Could not save extraction settings.');
     } finally {
       setSavingSettings(false);
     }
@@ -266,41 +320,79 @@ export function AdminGeminiSettings({ onNotice, onError }: AdminGeminiSettingsPr
                       </span>
                     )}
                   </div>
+                  {testResults[k.id] && (
+                    <div
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg ${
+                        testResults[k.id].valid
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      {testResults[k.id].valid ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{testResults[k.id].message}</span>
+                    </div>
+                  )}
                 </div>
 
-                {k.source === 'db' && (
-                  <div className="flex items-center gap-1.5">
-                    {inCooldown && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={testingKeyId === k.id}
+                    onClick={() => void handleTestKey(k)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:border-[#0A1832] text-xs font-semibold text-[#0A1832] cursor-pointer disabled:opacity-50"
+                  >
+                    <FlaskConical className="w-3.5 h-3.5 text-[#D9A441]" />
+                    {testingKeyId === k.id ? 'Testing...' : 'Test Key'}
+                  </button>
+
+                  {k.source === 'db' && (
+                    <>
+                      {inCooldown && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClearCooldown(k)}
+                          className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                        >
+                          Reset Cooldown
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void handleClearCooldown(k)}
-                        className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                        onClick={() => void handleToggleEnabled(k)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
-                        Reset Cooldown
+                        {k.enabled ? 'Disable' : 'Enable'}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleEnabled(k)}
-                      className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      {k.enabled ? 'Disable' : 'Enable'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteKey(k)}
-                      aria-label={`Remove ${k.label}`}
-                      className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteKey(k)}
+                        aria-label={`Remove ${k.label}`}
+                        className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             );
           })}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteKey)}
+        title={`Delete Gemini Key "${confirmDeleteKey?.label ?? ''}"?`}
+        description={`This removes ${confirmDeleteKey?.maskedKey ?? 'this API key'} from the rotation pool immediately.`}
+        confirmLabel="Remove Key"
+        loading={deletingKey}
+        onConfirm={() => void handleConfirmDeleteKey()}
+        onCancel={() => setConfirmDeleteKey(null)}
+      />
 
       {/* Right: Configurable Limits & Concurrency */}
       <form

@@ -300,6 +300,20 @@ export async function submitAbuseReport(idOrUrl: string, reason: string): Promis
 
 // ---- Admin API Client ----
 
+export class AdminApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'AdminApiError';
+    this.status = status;
+  }
+}
+
+export function isAdminUnauthorizedError(err: unknown): boolean {
+  return err instanceof AdminApiError && err.status === 401;
+}
+
 async function adminFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method ?? 'GET').toUpperCase();
   const headers = new Headers(options.headers);
@@ -318,9 +332,180 @@ async function adminFetch<T>(path: string, options: RequestInit = {}): Promise<T
 
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    throw new AdminApiError(data.error || `Request failed (${res.status})`, res.status);
   }
   return data;
+}
+
+export type AnalyticsRange = '7d' | '30d' | '90d';
+export type AdminReportStatus = 'open' | 'reviewing' | 'resolved' | 'dismissed';
+
+export interface AdminStatsResponse {
+  totalBytes: number;
+  limitBytes: number;
+  percentUsed: number;
+  triggerPct: number;
+  targetPct: number;
+  expireLinksMonths: number | null;
+  retentionImageDays: number | null;
+  retentionDocumentDays: number | null;
+  retentionVideoDays: number | null;
+  retentionLinkDays: number | null;
+  countsByType: Record<string, number>;
+  oldestActiveFileDate: number | null;
+  unresolvedReportsCount: number;
+  cleanupLogs: CleanupLogItem[];
+  loginAttempts: LoginAttemptItem[];
+}
+
+export interface CleanupLogItem {
+  id: number;
+  run_time: number;
+  files_deleted: number;
+  bytes_freed: number;
+  total_after: number;
+  trigger: 'upload' | 'daily' | 'manual' | string;
+}
+
+export interface LoginAttemptItem {
+  id: number;
+  time: number;
+  ip: string;
+  success: number;
+}
+
+export interface AdminFileItem {
+  id: string;
+  type: string;
+  original_name: string | null;
+  mime_type: string | null;
+  size_bytes: number;
+  target_url: string | null;
+  created_at: number;
+  status: string;
+  removed_reason: string | null;
+  access_count?: number;
+  last_accessed_at?: number | null;
+}
+
+export interface AdminReportItem {
+  id: number;
+  file_id: string;
+  reason: string;
+  time: number;
+  resolved: number;
+  status: AdminReportStatus;
+  notes: string | null;
+  updated_at: number | null;
+  type?: string;
+  original_name?: string;
+  target_url?: string;
+  item_status?: string;
+}
+
+export interface CleanupPreviewResponse {
+  ok: boolean;
+  currentTotalBytes: number;
+  triggerBytes: number;
+  targetBytes: number;
+  wouldTriggerFifo: boolean;
+  retentionCount: number;
+  fifoCount: number;
+  totalFilesToDelete: number;
+  totalBytesToFree: number;
+  projectedTotalAfter: number;
+  items: Array<{
+    id: string;
+    type: string;
+    original_name: string | null;
+    target_url: string | null;
+    size_bytes: number;
+    created_at: number;
+    reason: 'fifo_threshold' | 'retention_rule';
+  }>;
+}
+
+export interface AdminAnalyticsResponse {
+  range: AnalyticsRange;
+  days: number;
+  summary: {
+    uploadsCurrent: number;
+    uploadsPrevious: number;
+    uploadsDeltaPct: number | null;
+    scansCurrent: number;
+    scansPrevious: number;
+    scansDeltaPct: number | null;
+    reportsCurrent: number;
+    reportsPrevious: number;
+    reportsDeltaPct: number | null;
+    storageUsedBytes: number;
+    storageAddedCurrent: number;
+    storageAddedPrevious: number;
+    storageDeltaPct: number | null;
+  };
+  uploadsSeries: Array<{
+    date: string;
+    image: number;
+    document: number;
+    video: number;
+    link: number;
+    total: number;
+  }>;
+  storageSeries: Array<{ date: string; totalBytes: number; totalMb: number }>;
+  storageByType: Array<{ type: string; bytes: number; count: number }>;
+  scansSeries: Array<{
+    date: string;
+    image: number;
+    document: number;
+    video: number;
+    link: number;
+    total: number;
+  }>;
+  reportsSeries: Array<{
+    date: string;
+    open: number;
+    reviewing: number;
+    resolved: number;
+    dismissed: number;
+    total: number;
+  }>;
+  reportsByStatus: Record<AdminReportStatus, number>;
+  loginsSeries: Array<{ date: string; success: number; failed: number }>;
+  topLargest: Array<{
+    id: string;
+    type: string;
+    original_name: string | null;
+    size_bytes: number;
+    access_count: number;
+    created_at: number;
+  }>;
+  topAccessed: Array<{
+    id: string;
+    type: string;
+    original_name: string | null;
+    target_url: string | null;
+    size_bytes: number;
+    access_count: number;
+    last_accessed_at: number | null;
+    created_at: number;
+  }>;
+}
+
+export interface AdminSessionSummary {
+  sessionId: string;
+  label: string;
+  createdAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
+  isCurrent: boolean;
+}
+
+export interface GeminiKeyTestResponse {
+  ok: boolean;
+  valid: boolean;
+  statusCode: number | null;
+  latencyMs: number | null;
+  message: string;
 }
 
 export const adminApi = {
@@ -347,61 +532,53 @@ export const adminApi = {
       body: JSON.stringify({ token, newPassword }),
     }),
   me: () => adminFetch<{ authenticated: boolean; email: string }>('/me'),
-  stats: () =>
-    adminFetch<{
-      totalBytes: number;
-      limitBytes: number;
-      percentUsed: number;
-      triggerPct: number;
-      targetPct: number;
-      expireLinksMonths: number | null;
-      countsByType: Record<string, number>;
-      oldestActiveFileDate: number | null;
-      unresolvedReportsCount: number;
-      cleanupLogs: Array<{
-        id: number;
-        run_time: number;
-        files_deleted: number;
-        bytes_freed: number;
-        total_after: number;
-        trigger: string;
-      }>;
-      loginAttempts: Array<{
-        id: number;
-        time: number;
-        ip: string;
-        success: number;
-      }>;
-    }>('/stats'),
-  files: (params: { q?: string; type?: string; status?: string; page?: number }) => {
+  stats: () => adminFetch<AdminStatsResponse>('/stats'),
+  analytics: (range: AnalyticsRange = '30d') =>
+    adminFetch<AdminAnalyticsResponse>(`/analytics?range=${encodeURIComponent(range)}`),
+  files: (params: {
+    q?: string;
+    type?: string;
+    status?: string;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc';
+    dateFrom?: string;
+    dateTo?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params.q) qs.set('q', params.q);
     if (params.type) qs.set('type', params.type);
     if (params.status) qs.set('status', params.status);
+    if (params.sortBy) qs.set('sortBy', params.sortBy);
+    if (params.sortDir) qs.set('sortDir', params.sortDir);
+    if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params.dateTo) qs.set('dateTo', params.dateTo);
     if (params.page) qs.set('page', String(params.page));
+    if (params.pageSize) qs.set('pageSize', String(params.pageSize));
     return adminFetch<{
-      items: Array<{
-        id: string;
-        type: string;
-        original_name: string | null;
-        mime_type: string | null;
-        size_bytes: number;
-        target_url: string | null;
-        created_at: number;
-        status: string;
-        removed_reason: string | null;
-      }>;
+      items: AdminFileItem[];
       total: number;
       page: number;
       pageSize: number;
     }>(`/files?${qs.toString()}`);
   },
-  deleteFile: (id: string) => adminFetch<{ ok: boolean }>(`/f/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteFile: (id: string) =>
+    adminFetch<{ ok: boolean }>(`/f/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  bulkDeleteFiles: (ids: string[]) =>
+    adminFetch<{ ok: boolean; deletedCount: number; bytesFreed: number; deletedIds: string[] }>(
+      '/files/bulk-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      }
+    ),
   blockItem: (id: string, action: 'block' | 'unblock') =>
     adminFetch<{ ok: boolean; status: string }>(`/block/${encodeURIComponent(id)}`, {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
+  cleanupPreview: () => adminFetch<CleanupPreviewResponse>('/cleanup/preview'),
   runCleanup: () =>
     adminFetch<{
       ok: boolean;
@@ -410,32 +587,77 @@ export const adminApi = {
       bytesFreed: number;
       totalAfter: number;
     }>('/cleanup', { method: 'POST', body: '{}' }),
-  reports: () =>
-    adminFetch<{
-      reports: Array<{
-        id: number;
-        file_id: string;
-        reason: string;
-        time: number;
-        resolved: number;
-        type?: string;
-        original_name?: string;
-        target_url?: string;
-        item_status?: string;
-      }>;
-    }>('/reports'),
+  reports: (params?: { status?: string; q?: string; page?: number; pageSize?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return adminFetch<{
+      reports: AdminReportItem[];
+      total: number;
+      page: number;
+      pageSize: number;
+      countsByStatus: Record<AdminReportStatus, number>;
+    }>(`/reports${suffix}`);
+  },
+  updateReport: (
+    id: number,
+    payload: { status?: AdminReportStatus; notes?: string | null; takedownAction?: 'none' | 'block' | 'delete' }
+  ) =>
+    adminFetch<{ ok: boolean; report: AdminReportItem }>(`/reports/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   resolveReport: (id: number) =>
     adminFetch<{ ok: boolean }>(`/reports/${id}/resolve`, { method: 'POST', body: '{}' }),
+  cleanupLogs: (params?: { trigger?: string; q?: string; page?: number; pageSize?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.trigger) qs.set('trigger', params.trigger);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return adminFetch<{
+      items: CleanupLogItem[];
+      total: number;
+      page: number;
+      pageSize: number;
+    }>(`/logs/cleanup${suffix}`);
+  },
+  loginLogs: (params?: { success?: string; q?: string; page?: number; pageSize?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.success !== undefined && params.success !== '') qs.set('success', params.success);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return adminFetch<{
+      items: LoginAttemptItem[];
+      total: number;
+      page: number;
+      pageSize: number;
+    }>(`/logs/logins${suffix}`);
+  },
   updateSettings: (payload: {
     triggerPct?: number;
     targetPct?: number;
     expireLinksMonths?: number | null;
+    retentionImageDays?: number | null;
+    retentionDocumentDays?: number | null;
+    retentionVideoDays?: number | null;
+    retentionLinkDays?: number | null;
   }) =>
     adminFetch<{
       ok: boolean;
       triggerPct: number;
       targetPct: number;
       expireLinksMonths: number | null;
+      retentionImageDays: number | null;
+      retentionDocumentDays: number | null;
+      retentionVideoDays: number | null;
+      retentionLinkDays: number | null;
     }>('/settings', {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -472,6 +694,11 @@ export const adminApi = {
       method: 'POST',
       body: JSON.stringify({ apiKey, label }),
     }),
+  testGeminiKey: (id: string) =>
+    adminFetch<GeminiKeyTestResponse>(`/gemini-keys/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: '{}',
+    }),
   updateGeminiKey: (
     id: string,
     payload: { enabled?: boolean; label?: string; clearCooldown?: boolean }
@@ -487,6 +714,29 @@ export const adminApi = {
     adminFetch<{ ok: boolean; id: string }>(`/gemini-keys/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+    revokeOtherSessions = true
+  ) =>
+    adminFetch<{ ok: boolean; message: string }>('/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword, revokeOtherSessions }),
+    }),
+  sessions: () => adminFetch<{ sessions: AdminSessionSummary[] }>('/sessions'),
+  revokeSession: (sessionId: string) =>
+    adminFetch<{ ok: boolean; revokedCurrent: boolean }>(
+      `/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' }
+    ),
+  revokeAllSessions: (keepCurrent = false) =>
+    adminFetch<{ ok: boolean; revokedCount: number; signedOutCurrent: boolean }>(
+      '/sessions/revoke-all',
+      {
+        method: 'POST',
+        body: JSON.stringify({ keepCurrent }),
+      }
+    ),
 };
 
 // ---- All Files Data (AI Extraction) API Client ----
