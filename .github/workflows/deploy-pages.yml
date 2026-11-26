@@ -5,6 +5,7 @@ on:
     branches: ["main"]
     paths:
       - "frontend/**"
+      - "worker/src/services/arabicNormalization.ts"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 

@@ -52,29 +52,33 @@ const EXTRACTION_DOC_ITEM_SCHEMA = {
       type: 'integer',
       description: '1-based page number or table row index.',
     },
+    is_arabic_document: {
+      type: 'boolean',
+      description: 'True if this document prints Arabic script or Eastern Arabic numerals (such as Saudi Iqama or Arabic ID cards); otherwise false.',
+    },
     name: {
       type: 'string',
-      description: 'Holder full name transcribed verbatim as printed (English if bilingual, else exact script printed); empty string if not visible.',
+      description: 'Holder full name printed in English/Latin if present on document, else empty string if Arabic-only or unclear.',
     },
     original_script_name: {
       type: 'string',
-      description: 'Optional original non-English script holder name if printed alongside English; otherwise empty string.',
+      description: 'Exact original Arabic (or non-English) holder name as printed on the document; empty string if none or unclear.',
     },
     passport_number: {
       type: 'string',
-      description: 'Printed passport number transcribed verbatim as printed; empty string if not visible.',
+      description: 'Printed passport number transcribed accurately (convert Eastern Arabic digits to 0-9 or preserve exact digits/order); empty string if not visible or unclear.',
     },
     iqama_number: {
       type: 'string',
-      description: 'Printed Iqama / Resident ID number transcribed verbatim as printed; empty string if not visible.',
+      description: 'Printed Iqama / Resident ID number transcribed accurately; empty string if not visible or unclear.',
     },
     national_id_number: {
       type: 'string',
-      description: 'Printed National ID / CNIC / Emirates ID number transcribed verbatim as printed; empty string if not visible.',
+      description: 'Printed National ID / CNIC / Emirates ID number transcribed accurately; empty string if not visible or unclear.',
     },
     visa_number: {
       type: 'string',
-      description: 'Printed visa number transcribed verbatim as printed; empty string if not visible.',
+      description: 'Printed visa number transcribed accurately; empty string if not visible or unclear.',
     },
     mrz_line1: {
       type: 'string',
@@ -90,11 +94,16 @@ const EXTRACTION_DOC_ITEM_SCHEMA = {
     },
     nationality: {
       type: 'string',
-      description: 'Nationality / country text transcribed verbatim as printed (English if bilingual, else exact script printed); empty string if not visible.',
+      description: 'Nationality / country printed in English if present (do NOT translate Arabic into English guesses); empty string if Arabic-only or unclear.',
     },
     original_script_nationality: {
       type: 'string',
-      description: 'Optional original non-English script nationality if printed alongside English; otherwise empty string.',
+      description: 'Exact original Arabic (or non-English) nationality / الجنسية text as printed; empty string if not visible or unclear.',
+    },
+    unclear_fields: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Any field names ("name", "id_number", "nationality") that are blurry, obstructed, cut off, or too unclear to read confidently without guessing.',
     },
     confidence: {
       type: 'number',
@@ -102,6 +111,7 @@ const EXTRACTION_DOC_ITEM_SCHEMA = {
     },
   },
   required: [
+    'is_arabic_document',
     'name',
     'original_script_name',
     'passport_number',
@@ -113,6 +123,7 @@ const EXTRACTION_DOC_ITEM_SCHEMA = {
     'mrz_document_number',
     'nationality',
     'original_script_nationality',
+    'unclear_fields',
   ],
 } as const;
 
@@ -129,14 +140,12 @@ const EXTRACTION_RESPONSE_JSON_SCHEMA = {
 } as const;
 
 const EXTRACTION_RULES = [
-  '1. VERBATIM TRANSCRIPTION: For Name, Document Number, and Nationality, transcribe EXACTLY what is printed on the document, character for character, in the same language and script it appears in. Do NOT translate, expand, abbreviate, normalize, correct spelling, change case style, or convert between a country name and its nationality adjective.',
-  '2. EXACT EXAMPLES FOR NATIONALITY / COUNTRY: If the document prints "PAKISTAN", return "PAKISTAN"; if it prints "Pakistani", return "Pakistani"; if it prints "USA", return "USA"; if it prints "UNITED STATES OF AMERICA", return "UNITED STATES OF AMERICA"; if it prints "Bangladesh", return "Bangladesh"; if it prints "Bangladeshi", return "Bangladeshi".',
-  '3. BILINGUAL FIELDS: If a field is printed in both English and another script (such as Arabic), return the English text character-for-character as printed in the main field, and put the other-script text in the corresponding original-script field. If only a non-English script appears, return that script text verbatim in the main field.',
-  '4. HOLDER NAME vs NOISE: Extract ONLY the person/holder name (Name, Full Name, الاسم, الإسم, اسم المقيم, اسم العامل). Never pick sponsor/employer (الكفيل, صاحب العمل, Sponsor, Employer), profession (المهنة), religion (الديانة), city (الرياض, جدة, الدمام), or document headers (المملكة العربية السعودية, Kingdom of Saudi Arabia, وزارة الداخلية).',
-  '5. ID NUMBERS & PASSPORT MRZ CROSS-CHECK: Place each visible printed ID number in its matching field (Passport -> passport_number; Iqama/Resident ID -> iqama_number; National ID/CNIC/Emirates ID -> national_id_number; Visa -> visa_number) verbatim as printed, never confusing dates with ID numbers. For passports, also read the MRZ lines and MRZ document number if visible as a separate cross-check; never overwrite or alter the printed document number with MRZ data.',
-  '6. SAUDI CARDS NATIONALITY: Look only at the actual Nationality / الجنسية / البلد field. Never copy the issuing header (Kingdom of Saudi Arabia / المملكة العربية السعودية), city, or religion into nationality.',
-  '7. MISSING FIELDS: If a field is not visible or unreadable on the document, return an empty string "" — never guess or invent values.',
-  '8. TABLES & SPREADSHEETS: If the input is a spreadsheet, CSV, or Word table with multiple rows of people, return one entry per person row (skipping header/title rows).',
+  '1. READ ACCURATELY WITHOUT GUESSING: Transcribe every visible character accurately. NEVER guess, hallucinate, or invent unclear or obscured characters. If any value (name, ID number, nationality) is blurry, cut off, or unclear, return empty string "" for that field and add "name", "id_number", or "nationality" to unclear_fields.',
+  '2. ARABIC DOCUMENTS (SUCH AS SAUDI IQAMA CARDS): Read all Arabic values accurately in their original Arabic script: put the exact Arabic holder name in original_script_name and the exact Arabic nationality (الجنسية / البلد) in original_script_nationality. If an English name is also clearly printed on the card, transcribe that printed English name verbatim in name; if NO English name is printed on the card, leave name as "" (do NOT invent an English spelling — backend transliteration handles it). Similarly for Arabic nationality, do NOT translate or guess an English country/demonym — leave nationality as "" unless English nationality text is printed verbatim on the card.',
+  '3. NON-ARABIC DOCUMENTS: When the document has no Arabic script, transcribe Name, Document Number, and Nationality verbatim as printed (e.g. "PAKISTAN", "Pakistani", "USA", "UNITED STATES OF AMERICA", "Bangladesh", "Bangladeshi") without translating or normalizing.',
+  '4. HOLDER NAME vs NOISE: Extract ONLY the person/holder name (Name, Full Name, الاسم, الإسم, اسم المقيم, اسم العامل). Never pick sponsor/employer (الكفيل, صاحب العمل, Sponsor, Employer), profession (المهنة), religion (الديانة, مسلم, الإسلام), city (الرياض, جدة, الدمام), or document headers (المملكة العربية السعودية, Kingdom of Saudi Arabia, وزارة الداخلية).',
+  '5. ID NUMBERS, DIGITS & PASSPORT MRZ CROSS-CHECK: Place each printed ID number in its matching field (Passport -> passport_number; Iqama/Resident ID -> iqama_number; National ID/CNIC/Emirates ID -> national_id_number; Visa -> visa_number), never confusing dates (تاريخ الميلاد, تاريخ الانتهاء, تاريخ الإصدار) with ID numbers. Whether digits are printed in Eastern Arabic (٠١٢٣٤٥٦٧٨٩) or Western ASCII (0123456789), keep exact left-to-right digit order and full length (including leading zeros) and convert Eastern Arabic digits to 0-9 when transcribing numbers/dates. For passports, also read MRZ lines and MRZ document number as a cross-check without altering the printed ID.',
+  '6. TABLES & SPREADSHEETS: If the input is a spreadsheet, CSV, or Word table with multiple rows of people, return one entry per person row (skipping header/title rows).',
 ];
 
 const EXTRACTION_PROMPT = [

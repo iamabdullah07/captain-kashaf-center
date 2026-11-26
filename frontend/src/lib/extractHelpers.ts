@@ -1,3 +1,13 @@
+import {
+  containsArabicScript,
+  containsEasternArabicDigits,
+  convertEasternArabicDigitsChecked,
+  lookupArabicCountryName,
+  lookupEnglishCountryName,
+  normalizeEasternArabicDigits,
+  stripBidiControlChars,
+  transliterateArabicNameToLatin,
+} from '../../../worker/src/services/arabicNormalization';
 import type { ExtractedIdType } from './api';
 
 export type ExtractRowStatus = 'queued' | 'uploading' | 'extracting' | 'done' | 'failed';
@@ -21,14 +31,19 @@ export interface ExtractTableRow {
   thumbnailUrl: string | null;
   status: ExtractRowStatus;
   uploadProgress: number;
+  isArabicDocument?: boolean;
   name: string | null;
   originalScriptName?: string;
   idNumber: string | null;
   idType: ExtractedIdType | null;
   nationality: string | null;
   originalScriptNationality?: string;
+  dates?: string[];
   mrzMismatch?: boolean;
   mrzDocumentNumber?: string;
+  needsReview?: boolean;
+  unclearFields?: string[];
+  unknownNationality?: boolean;
   warnings?: string[];
   confidence: number | null;
   modelUsed: string | null;
@@ -93,7 +108,7 @@ export function loadExtractModelPrefs(): ExtractModelPrefs {
 export function saveExtractModelPrefs(prefs: ExtractModelPrefs): void {
   const payload = JSON.stringify({
     selectedModel: prefs.selectedModel.trim() || 'auto',
-    allowFallback: Boolean(prefs.allowFallback),
+    allowFallback: Boolean(parsedModel(prefs.allowFallback)),
   });
   try {
     localStorage.setItem(MODEL_PREFS_STORAGE_KEY, payload);
@@ -107,6 +122,10 @@ export function saveExtractModelPrefs(prefs: ExtractModelPrefs): void {
   }
 }
 
+function parsedModel(flag: boolean): boolean {
+  return Boolean(flag);
+}
+
 /**
  * Formats milliseconds into `M:SS` live timer style (e.g., `0:09`, `1:45`).
  */
@@ -117,31 +136,276 @@ export function formatElapsedTimer(ms: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+export type CopyableRowShape = Pick<
+  ExtractTableRow,
+  | 'name'
+  | 'idNumber'
+  | 'nationality'
+  | 'isArabicDocument'
+  | 'originalScriptName'
+  | 'originalScriptNationality'
+>;
+
+function isArabicRowContext(row: Partial<CopyableRowShape>): boolean {
+  return Boolean(
+    row.isArabicDocument ||
+      (row.originalScriptName && containsArabicScript(row.originalScriptName)) ||
+      (row.originalScriptNationality && containsArabicScript(row.originalScriptNationality)) ||
+      (row.name && containsArabicScript(row.name)) ||
+      (row.nationality && containsArabicScript(row.nationality))
+  );
+}
+
+export function normalizeNameValueForDisplayOrEdit(
+  rawName: string | null | undefined,
+  existingOriginalScriptName?: string
+): { name: string; originalScriptName?: string } {
+  const cleaned = stripBidiControlChars(rawName ?? '').trim();
+  if (!cleaned) {
+    return { name: '', originalScriptName: existingOriginalScriptName };
+  }
+
+  if (containsArabicScript(cleaned)) {
+    const arabicClean = cleaned;
+    const translit = transliterateArabicNameToLatin(arabicClean);
+    return {
+      name: translit || normalizeEasternArabicDigits(arabicClean),
+      originalScriptName: arabicClean,
+    };
+  }
+
+  return {
+    name: normalizeEasternArabicDigits(cleaned),
+    originalScriptName: existingOriginalScriptName,
+  };
+}
+
+export function normalizeIdValueForDisplayOrEdit(rawId: string | null | undefined): {
+  idNumber: string;
+  integrityOk: boolean;
+  reason?: string;
+} {
+  const cleaned = stripBidiControlChars(rawId ?? '').trim();
+  if (!cleaned) return { idNumber: '', integrityOk: true };
+  const conv = convertEasternArabicDigitsChecked(cleaned);
+  return {
+    idNumber: conv.converted,
+    integrityOk: conv.integrityOk,
+    ...(conv.reason ? { reason: conv.reason } : {}),
+  };
+}
+
+export function normalizeNationalityValueForDisplayOrEdit(
+  rawNationality: string | null | undefined,
+  options?: { isArabicContext?: boolean; existingOriginalScriptNationality?: string }
+): {
+  nationality: string;
+  originalScriptNationality?: string;
+  unknownNationality: boolean;
+  warning?: string;
+} {
+  const cleaned = normalizeEasternArabicDigits(stripBidiControlChars(rawNationality ?? '').trim());
+  if (!cleaned) {
+    return { nationality: '', unknownNationality: false };
+  }
+
+  if (containsArabicScript(cleaned)) {
+    const ar = lookupArabicCountryName(cleaned);
+    if (ar.matched) {
+      return {
+        nationality: ar.country,
+        originalScriptNationality: ar.originalArabic,
+        unknownNationality: false,
+      };
+    }
+    if (!ar.isDistractor && ar.originalArabic) {
+      return {
+        nationality: ar.originalArabic,
+        unknownNationality: true,
+        warning: `Nationality "${ar.originalArabic}" is not in the country lookup table — please review.`,
+      };
+    }
+    return {
+      nationality: '',
+      unknownNationality: true,
+      warning: 'Nationality value is invalid or unclear — please review.',
+    };
+  }
+
+  if (options?.isArabicContext) {
+    const enMapped = lookupEnglishCountryName(cleaned);
+    if (enMapped) {
+      return {
+        nationality: enMapped,
+        originalScriptNationality:
+          options.existingOriginalScriptNationality &&
+          options.existingOriginalScriptNationality !== enMapped
+            ? options.existingOriginalScriptNationality
+            : undefined,
+        unknownNationality: false,
+      };
+    }
+    return {
+      nationality: cleaned,
+      originalScriptNationality: options.existingOriginalScriptNationality,
+      unknownNationality: true,
+      warning: `Nationality "${cleaned}" is not in the country lookup table — please review.`,
+    };
+  }
+
+  return {
+    nationality: cleaned,
+    originalScriptNationality: options?.existingOriginalScriptNationality,
+    unknownNationality: false,
+  };
+}
+
+/**
+ * Formats a single field value for clipboard copy, enforcing Arabic document rules:
+ * English letters for names (or Arabic-script transliteration), ASCII 0-9 digits for IDs/numbers,
+ * and English country name (never demonym) for known Arabic nationalities.
+ */
+export function formatCellCopyValue(
+  row: CopyableRowShape,
+  column: 'name' | 'idNumber' | 'nationality'
+): string {
+  if (column === 'name') {
+    const val = normalizeNameValueForDisplayOrEdit(row.name, row.originalScriptName).name.trim();
+    return val || '';
+  }
+  if (column === 'idNumber') {
+    const val = normalizeIdValueForDisplayOrEdit(row.idNumber).idNumber.trim();
+    return val || '';
+  }
+
+  const arabicContext = isArabicRowContext(row);
+  if (row.nationality && row.nationality.trim()) {
+    const norm = normalizeNationalityValueForDisplayOrEdit(row.nationality, {
+      isArabicContext: arabicContext,
+      existingOriginalScriptNationality: row.originalScriptNationality,
+    });
+    return norm.nationality.trim();
+  }
+  if (row.originalScriptNationality && row.originalScriptNationality.trim()) {
+    const norm = normalizeNationalityValueForDisplayOrEdit(row.originalScriptNationality, {
+      isArabicContext: true,
+    });
+    return norm.nationality.trim();
+  }
+  return '';
+}
+
+/**
+ * Applies the same Arabic-document normalization rules when saving manual edits in the Edit modal.
+ */
+export function applyManualEditNormalization(
+  row: ExtractTableRow,
+  edits: {
+    name: string;
+    idNumber: string;
+    idType: ExtractedIdType | '';
+    nationality: string;
+  }
+): ExtractTableRow {
+  const arabicContext =
+    isArabicRowContext(row) ||
+    containsArabicScript(edits.name) ||
+    containsArabicScript(edits.nationality) ||
+    containsEasternArabicDigits(edits.idNumber);
+
+  const nameNorm = normalizeNameValueForDisplayOrEdit(edits.name, row.originalScriptName);
+  const idNorm = normalizeIdValueForDisplayOrEdit(edits.idNumber);
+  const natNorm = normalizeNationalityValueForDisplayOrEdit(edits.nationality, {
+    isArabicContext: arabicContext,
+    existingOriginalScriptNationality: row.originalScriptNationality,
+  });
+
+  const cleanType = idNorm.idNumber ? edits.idType || row.idType || 'national_id' : null;
+
+  // Rebuild unclearFields & warnings cleanly around edited fields
+  const unclearSet = new Set(row.unclearFields ?? []);
+  if (nameNorm.name) unclearSet.delete('name');
+  else unclearSet.add('name');
+
+  if (idNorm.idNumber) unclearSet.delete('id_number');
+  else unclearSet.add('id_number');
+
+  if (natNorm.nationality) unclearSet.delete('nationality');
+  else unclearSet.add('nationality');
+
+  const warnings: string[] = [];
+  if (!idNorm.integrityOk && idNorm.reason) {
+    warnings.push(`ID digit check warning: ${idNorm.reason}.`);
+  }
+  if (natNorm.warning) {
+    warnings.push(natNorm.warning);
+  }
+  if (row.mrzMismatch && row.mrzDocumentNumber && idNorm.idNumber) {
+    const mrzCmp = normalizeIdKeyForGrouping(row.mrzDocumentNumber);
+    const idCmp = normalizeIdKeyForGrouping(idNorm.idNumber);
+    if (mrzCmp && idCmp && mrzCmp !== idCmp) {
+      warnings.push(`Printed ID (${idNorm.idNumber}) disagrees with MRZ (${row.mrzDocumentNumber})`);
+    }
+  }
+
+  const keepMrzMismatch = Boolean(
+    row.mrzMismatch &&
+      row.mrzDocumentNumber &&
+      idNorm.idNumber &&
+      normalizeIdKeyForGrouping(row.mrzDocumentNumber) !== normalizeIdKeyForGrouping(idNorm.idNumber)
+  );
+
+  const unclearFields = Array.from(unclearSet);
+  const needsReview = Boolean(
+    natNorm.unknownNationality || !idNorm.integrityOk || keepMrzMismatch || warnings.length > 0
+  );
+
+  return {
+    ...row,
+    isArabicDocument: arabicContext || undefined,
+    name: nameNorm.name,
+    originalScriptName: nameNorm.originalScriptName,
+    idNumber: idNorm.idNumber,
+    idType: cleanType,
+    nationality: natNorm.nationality,
+    originalScriptNationality: natNorm.originalScriptNationality,
+    mrzMismatch: keepMrzMismatch,
+    unknownNationality: natNorm.unknownNationality,
+    unclearFields,
+    warnings,
+    needsReview,
+    manuallyEdited: true,
+  };
+}
+
 /**
  * Computes vertical newline-separated values for a given table data column.
  */
 export function formatColumnCopyText(
-  rows: ReadonlyArray<Pick<ExtractTableRow, 'name' | 'idNumber' | 'nationality'>>,
+  rows: ReadonlyArray<CopyableRowShape>,
   column: 'name' | 'idNumber' | 'nationality'
 ): string {
-  return rows.map((row) => (row[column] && row[column]!.trim() ? row[column]!.trim() : '-')).join('\n');
+  return rows
+    .map((row) => {
+      const val = formatCellCopyValue(row, column);
+      return val || '-';
+    })
+    .join('\n');
 }
 
 /**
  * Formats a single row horizontally (`NAME\tID\tNATIONALITY`) for spreadsheet/Word paste.
  */
-export function formatRowCopyText(
-  row: Pick<ExtractTableRow, 'name' | 'idNumber' | 'nationality'>
-): string {
+export function formatRowCopyText(row: CopyableRowShape): string {
   return [
-    row.name?.trim() || '-',
-    row.idNumber?.trim() || '-',
-    row.nationality?.trim() || '-',
+    formatCellCopyValue(row, 'name') || '-',
+    formatCellCopyValue(row, 'idNumber') || '-',
+    formatCellCopyValue(row, 'nationality') || '-',
   ].join('\t');
 }
 
 export function normalizeIdKeyForGrouping(idNumber: string | null | undefined): string {
-  const raw = idNumber?.trim() ?? '';
+  const raw = normalizeEasternArabicDigits(idNumber?.trim() ?? '');
   if (!raw || raw === '-') return '';
   return raw.replace(/[\s\-–—_.]+/g, '').toUpperCase();
 }

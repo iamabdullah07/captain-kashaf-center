@@ -420,4 +420,49 @@ describe('Extract Queue Reliability, Job ID Isolation, Retries, Caching & Stress
       }
     }
   });
+
+  it('propagates Arabic document metadata, unclear flags, and review warnings onto matching jobId rows', () => {
+    const initialRows = [makeQueuedRow(1, 'iqama_ar.jpg')];
+    const updated = applyVerifiedExtractionResult(initialRows, {
+      requestedJobId: 'job-uuid-1',
+      elapsedMs: 140,
+      response: {
+        ok: true,
+        jobId: 'job-uuid-1',
+        fileId: 'f-1',
+        modelUsed: 'gemini-3.6-flash',
+        durationMs: 140,
+        documents: [
+          {
+            pageNumber: 1,
+            isArabicDocument: true,
+            name: 'Ahmad Siyab Rahman',
+            originalScriptName: 'أحمد سياب رحمن',
+            idNumber: '2627571971',
+            idType: 'iqama',
+            nationality: 'جزيرة غير معروفة',
+            dates: ['1448/05/12'],
+            needsReview: true,
+            unclearFields: ['id_number'],
+            unknownNationality: true,
+            warnings: ['Nationality "جزيرة غير معروفة" is not in the country lookup table — please review.'],
+            confidence: 0.85,
+          },
+        ],
+        attempts: [],
+      },
+    });
+
+    expect(updated[0]).toMatchObject({
+      isArabicDocument: true,
+      name: 'Ahmad Siyab Rahman',
+      originalScriptName: 'أحمد سياب رحمن',
+      idNumber: '2627571971',
+      nationality: 'جزيرة غير معروفة',
+      dates: ['1448/05/12'],
+      needsReview: true,
+      unclearFields: ['id_number'],
+      unknownNationality: true,
+    });
+  });
 });

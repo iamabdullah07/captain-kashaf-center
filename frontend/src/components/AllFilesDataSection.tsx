@@ -26,8 +26,10 @@ import {
   type PublicKeyQuotaSnapshot,
 } from '../lib/api';
 import {
+  applyManualEditNormalization,
   DEFAULT_GEMINI_MODELS,
   findDuplicateIdNumbers,
+  formatCellCopyValue,
   formatColumnCopyText,
   formatCompactTokenCount,
   formatElapsedTimer,
@@ -941,25 +943,15 @@ export function AllFilesDataSection() {
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingRow) return;
-    // Preserve exact case & formatting on manual edits (only trim surrounding whitespace)
-    const cleanName = editName.trim();
-    const cleanId = editIdNumber.trim();
-    const cleanNat = editNationality.trim();
-    const cleanType = cleanId ? editIdType || editingRow.idType || 'national_id' : null;
+    const updatedRow = applyManualEditNormalization(editingRow, {
+      name: editName,
+      idNumber: editIdNumber,
+      idType: editIdType,
+      nationality: editNationality,
+    });
 
     setRows((prev) =>
-      prev.map((r) =>
-        r.rowId === editingRow.rowId
-          ? {
-              ...r,
-              name: cleanName,
-              idNumber: cleanId,
-              idType: cleanType,
-              nationality: cleanNat,
-              manuallyEdited: true,
-            }
-          : r
-      )
+      prev.map((r) => (r.rowId === editingRow.rowId ? updatedRow : r))
     );
     setEditingRow(null);
   };
@@ -1055,7 +1047,12 @@ export function AllFilesDataSection() {
     }
   };
 
-  const handleCopySingleValue = async (key: string, value: string | null) => {
+  const handleCopyCellValue = async (
+    key: string,
+    row: ExtractTableRow,
+    col: 'name' | 'idNumber' | 'nationality'
+  ) => {
+    const value = formatCellCopyValue(row, col);
     if (!value || value === '-') return;
     if (await copyTextToClipboard(value)) {
       markCopied(key);
@@ -1597,8 +1594,10 @@ export function AllFilesDataSection() {
                             {row.name && (
                               <button
                                 type="button"
-                                onClick={() => handleCopySingleValue(`cell:name:${row.rowId}`, row.name)}
-                                title="Copy name"
+                                onClick={() =>
+                                  handleCopyCellValue(`cell:name:${row.rowId}`, row, 'name')
+                                }
+                                title="Copy name (English)"
                                 aria-label="Copy name"
                                 className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
                               >
@@ -1615,6 +1614,14 @@ export function AllFilesDataSection() {
                               {row.originalScriptName}
                             </div>
                           )}
+                          {row.status === 'done' && row.unclearFields?.includes('name') && (
+                            <div>
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                Unclear name — review
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </td>
 
@@ -1628,7 +1635,9 @@ export function AllFilesDataSection() {
                             {row.idNumber && (
                               <button
                                 type="button"
-                                onClick={() => handleCopySingleValue(`cell:id:${row.rowId}`, row.idNumber)}
+                                onClick={() =>
+                                  handleCopyCellValue(`cell:id:${row.rowId}`, row, 'idNumber')
+                                }
                                 title="Copy ID number"
                                 aria-label="Copy ID number"
                                 className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer"
@@ -1669,6 +1678,15 @@ export function AllFilesDataSection() {
                               </span>
                             </div>
                           )}
+
+                          {row.status === 'done' && row.unclearFields?.includes('id_number') && (
+                            <div>
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                Unclear ID — review
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </td>
 
@@ -1676,14 +1694,18 @@ export function AllFilesDataSection() {
                       <td className="py-3 px-4">
                         <div className="space-y-0.5">
                           <div className="flex items-center gap-1.5">
-                            <span className="font-medium text-slate-700">
+                            <span className="font-medium text-slate-700" dir="auto">
                               {row.nationality || '-'}
                             </span>
-                            {row.nationality && (
+                            {(row.nationality || row.originalScriptNationality) && (
                               <button
                                 type="button"
                                 onClick={() =>
-                                  handleCopySingleValue(`cell:nat:${row.rowId}`, row.nationality)
+                                  handleCopyCellValue(
+                                    `cell:nat:${row.rowId}`,
+                                    row,
+                                    'nationality'
+                                  )
                                 }
                                 title="Copy nationality"
                                 aria-label="Copy nationality"
@@ -1697,11 +1719,33 @@ export function AllFilesDataSection() {
                               </button>
                             )}
                           </div>
-                          {row.originalScriptNationality && (
-                            <div className="text-[11px] text-slate-500" dir="auto">
-                              {row.originalScriptNationality}
+                          {row.originalScriptNationality &&
+                            row.originalScriptNationality !== row.nationality && (
+                              <div className="text-[11px] text-slate-500" dir="auto">
+                                {row.originalScriptNationality}
+                              </div>
+                            )}
+                          {row.status === 'done' && row.unknownNationality && (
+                            <div>
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800"
+                                title={row.warnings?.join('; ')}
+                              >
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                Not in country table — review
+                              </span>
                             </div>
                           )}
+                          {row.status === 'done' &&
+                            !row.unknownNationality &&
+                            row.unclearFields?.includes('nationality') && (
+                              <div>
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  Unclear nationality — review
+                                </span>
+                              </div>
+                            )}
                         </div>
                       </td>
 
@@ -1789,6 +1833,15 @@ export function AllFilesDataSection() {
                             {row.manuallyEdited && (
                               <span className="px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 font-semibold">
                                 Edited
+                              </span>
+                            )}
+                            {row.status === 'done' && row.needsReview && (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold"
+                                title={row.warnings?.join('\n') || 'Flagged for manual review'}
+                              >
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                Review
                               </span>
                             )}
                             {row.status === 'failed' && row.errorMessage && (

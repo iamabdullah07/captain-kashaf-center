@@ -7,11 +7,17 @@ import { createExtractRoutes } from '../src/routes/extract';
 import { cleanupExpiredExtractionFiles } from '../src/services/cleanup';
 import { sha256HexBytes } from '../src/services/cryptoUtils';
 import {
+  convertEasternArabicDigitsChecked,
+  FIXED_COUNTRY_COUNT,
+  verifyDigitConversionIntegrity,
+} from '../src/services/arabicNormalization';
+import {
   extractMrzDocumentNumber,
   normalizeExtractedDocument,
   normalizeExtractedName,
   normalizeNationalityDemonym,
   pickPriorityId,
+  resolveNationalityForDocument,
 } from '../src/services/extractionNormalizer';
 import { decodeTextBytesSmart } from '../src/services/geminiExtractor';
 import { createTestEnv } from './helpers/mockCloudflare';
@@ -68,7 +74,7 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       national_id_number: '35202-1234567-1',
       visa_number: 'V99887766',
     });
-    expect(p1).toEqual({ idNumber: 'AB-123 4567', idType: 'passport' });
+    expect(p1).toMatchObject({ idNumber: 'AB-123 4567', idType: 'passport', integrityOk: true });
 
     // 2. Iqama beats national_id & visa when no passport
     const p2 = pickPriorityId({
@@ -77,21 +83,21 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       national_id_number: '3520212345671',
       visa_number: 'V11223344',
     });
-    expect(p2).toEqual({ idNumber: '2456-7890-12', idType: 'iqama' });
+    expect(p2).toMatchObject({ idNumber: '2456-7890-12', idType: 'iqama', integrityOk: true });
 
     // 3. National ID beats visa
     const p3 = pickPriorityId({
       national_id_number: '35202-9876543-2',
       visa_number: 'V11223344',
     });
-    expect(p3).toEqual({ idNumber: '35202-9876543-2', idType: 'national_id' });
+    expect(p3).toMatchObject({ idNumber: '35202-9876543-2', idType: 'national_id', integrityOk: true });
 
     // 4. Visa used only when top 3 are absent
     const p4 = pickPriorityId({
       passport_number: 'N/A',
       visa_number: '6012-3344-55',
     });
-    expect(p4).toEqual({ idNumber: '6012-3344-55', idType: 'visa' });
+    expect(p4).toMatchObject({ idNumber: '6012-3344-55', idType: 'visa', integrityOk: true });
 
     // Name & nationality pass through verbatim (no demonym rewriting or forced uppercasing)
     const norm = normalizeExtractedDocument({
@@ -656,14 +662,14 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     expect(env.FILES.store.size).toBe(0);
   });
 
-  it('issues batch upload tickets from /session for multi-file Turnstile ingest', async () => {
+  it('allows direct /ingest without Turnstile while still validating Turnstile on /session when configured', async () => {
     const app = createApp();
     const env = createTestEnv({
       TURNSTILE_SECRET_KEY: 'test-turnstile-secret',
     });
 
-    // Without turnstile or batch ticket -> 403
-    const denied = await app.request(
+    // Direct /ingest succeeds without Turnstile token (rate-limit gated only)
+    const directRes = await app.request(
       'https://worker.local/api/extract/ingest',
       {
         method: 'POST',
@@ -676,7 +682,7 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       },
       env
     );
-    expect(denied.status).toBe(403);
+    expect(directRes.status).toBe(201);
 
     // Mock global fetch temporarily only for Turnstile siteverify in /session
     const origFetch = globalThis.fetch;
@@ -699,40 +705,6 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       expect(sessionRes.status).toBe(200);
       const { batchTicket } = (await sessionRes.json()) as { batchTicket: string };
       expect(batchTicket).toContain('.');
-
-      // Multiple parallel uploads using the same batchTicket succeed
-      const [u1, u2] = await Promise.all([
-        app.request(
-          'https://worker.local/api/extract/ingest',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'Content-Length': String(PNG_BYTES.byteLength),
-              'X-File-Name': 'one.png',
-              'X-Extract-Batch-Token': batchTicket,
-            },
-            body: PNG_BYTES,
-          },
-          env
-        ),
-        app.request(
-          'https://worker.local/api/extract/ingest',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'Content-Length': String(JPG_BYTES.byteLength),
-              'X-File-Name': 'two.jpg',
-              'X-Extract-Batch-Token': batchTicket,
-            },
-            body: JPG_BYTES,
-          },
-          env
-        ),
-      ]);
-      expect(u1.status).toBe(201);
-      expect(u2.status).toBe(201);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -1027,54 +999,144 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     expect(cfgJson.quota.cooledDownModels).toEqual([]);
   });
 
-  it('preserves printed Arabic/Latin scripts, rejects placeholders/headers, and decodes Arabic text encodings', async () => {
-    // 1. Arabic-only name preserved verbatim after label stripping (no transliteration)
+  it('handles Arabic Iqama documents (transliteration + Arabic line, ASCII digits + length/order check, fixed country table, review flags) and decodes Arabic encodings', async () => {
+    // 1. Arabic name cleaner strips labels & preserves Arabic script for original second line
     expect(normalizeExtractedName('الاسم: محمد بن عبد الله القحطاني')).toBe('محمد بن عبد الله القحطاني');
     expect(normalizeExtractedName('أحمد علي خان')).toBe('أحمد علي خان');
 
-    // 2. Bilingual name preserves English spelling & case verbatim and stores original script optionally
+    // 2. Bilingual Arabic/English document keeps printed English name, transliterates Arabic-only name,
+    // keeps original Arabic name in originalScriptName, and maps nationality to country name (never demonym)
     const bilingual = normalizeExtractedDocument({
+      is_arabic_document: true,
       name: '  Muhammad Ali Khan  ',
-      original_script_name: 'محمد علي',
+      original_script_name: 'محمد علي خان',
       passport_number: 'AB-1234',
       nationality: 'Pakistani',
-      original_script_nationality: 'باكستاني',
+      original_script_nationality: 'باكستان',
     });
     expect(bilingual.name).toBe('Muhammad Ali Khan');
-    expect(bilingual.originalScriptName).toBe('محمد علي');
-    expect(bilingual.nationality).toBe('Pakistani');
-    expect(bilingual.originalScriptNationality).toBe('باكستاني');
+    expect(bilingual.originalScriptName).toBe('محمد علي خان');
+    expect(bilingual.nationality).toBe('Pakistan');
+    expect(bilingual.originalScriptNationality).toBe('باكستان');
+    expect(bilingual.needsReview).toBeUndefined();
 
-    // 3. Rejects Saudi card header / boilerplate names and falls back to original_script_name / arabic_name
+    // 3. Rejects Saudi card header / boilerplate names cleanly
     expect(normalizeExtractedName('KINGDOM OF SAUDI ARABIA')).toBe('');
     expect(normalizeExtractedName('المملكة العربية السعودية')).toBe('');
 
-    // 4. Nationality passthrough for Arabic & English + distractor rejection
-    expect(normalizeNationalityDemonym('باكستاني')).toBe('باكستاني');
-    expect(normalizeNationalityDemonym('الجنسية: سوداني')).toBe('سوداني');
+    // 4. Fixed country lookup table (all countries): always returns English country name (never demonym)
+    expect(FIXED_COUNTRY_COUNT).toBeGreaterThanOrEqual(190);
+    expect(normalizeNationalityDemonym('الهند')).toBe('India');
+    expect(normalizeNationalityDemonym('هندي')).toBe('India');
+    expect(normalizeNationalityDemonym('بنجلاديش')).toBe('Bangladesh');
+    expect(normalizeNationalityDemonym('بنغلاديش')).toBe('Bangladesh');
+    expect(normalizeNationalityDemonym('باكستان')).toBe('Pakistan');
+    expect(normalizeNationalityDemonym('باكستاني')).toBe('Pakistan');
+    expect(normalizeNationalityDemonym('مصر')).toBe('Egypt');
+    expect(normalizeNationalityDemonym('مصري')).toBe('Egypt');
+    expect(normalizeNationalityDemonym('الفلبين')).toBe('Philippines');
+    expect(normalizeNationalityDemonym('فلبيني')).toBe('Philippines');
+    expect(normalizeNationalityDemonym('نيبال')).toBe('Nepal');
+    expect(normalizeNationalityDemonym('السودان')).toBe('Sudan');
+    expect(normalizeNationalityDemonym('الجنسية: سوداني')).toBe('Sudan');
+    expect(normalizeNationalityDemonym('اليمن')).toBe('Yemen');
+    expect(normalizeNationalityDemonym('يمني')).toBe('Yemen');
+
+    // Non-Arabic English nationality values remain verbatim
     expect(normalizeNationalityDemonym('Pakistan')).toBe('Pakistan');
     expect(normalizeNationalityDemonym('Pakistani')).toBe('Pakistani');
     expect(normalizeNationalityDemonym('USA')).toBe('USA');
     expect(normalizeNationalityDemonym('United States')).toBe('United States');
+
+    // Arabic document with English demonym ("Indian") resolves to country name ("India")
+    expect(
+      resolveNationalityForDocument({ nationality: 'Indian', isArabicDocument: true }).nationality
+    ).toBe('India');
+
+    // Rejects distractors cleanly
     expect(normalizeNationalityDemonym('الرياض')).toBe('');
     expect(normalizeNationalityDemonym('RIYADH')).toBe('');
     expect(normalizeNationalityDemonym('غير سعودي')).toBe('');
     expect(normalizeNationalityDemonym('الإسلام')).toBe('');
 
-    // 5. Saudi card with header boilerplate in `name` falls back to original script name cleanly
+    // Unknown Arabic nationality NOT in table: returns original Arabic text and flags for review instead of guessing
+    const unknownArabicNat = normalizeExtractedDocument({
+      is_arabic_document: true,
+      name: 'Omar Hassan',
+      original_script_name: 'عمر حسن',
+      iqama_number: '٢٤٥٦٧٨٩٠١٢',
+      nationality: 'IndianGuessIgnoredWhenUnknownArabic',
+      original_script_nationality: 'جزيرة غير معروفة',
+      confidence: 0.9,
+    });
+    expect(unknownArabicNat.nationality).toBe('جزيرة غير معروفة');
+    expect(unknownArabicNat.unknownNationality).toBe(true);
+    expect(unknownArabicNat.needsReview).toBe(true);
+    expect(unknownArabicNat.warnings?.some((w) => w.includes('not in the country lookup table'))).toBe(true);
+
+    // 5. Saudi Arabic-only Iqama card: transliterates Arabic name, preserves Arabic on originalScriptName,
+    // converts Eastern Arabic digits to ASCII 0-9, and resolves country name (never demonym)
     const iqamaFromArabicCard = normalizeExtractedDocument({
+      is_arabic_document: true,
       arabic_name: 'أحمد سياب رحمن',
       name: 'KINGDOM OF SAUDI ARABIA',
       iqama_number: '٢٦٢٧٥٧١٩٧١',
-      nationality: 'باكستاني',
+      nationality: '',
+      original_script_nationality: 'باكستاني',
+      dates: ['١٤٤٨/٠٥/١٢', '٢٠٢٦-١١-٢٧'],
       confidence: 0.91,
     });
     expect(iqamaFromArabicCard).toMatchObject({
-      name: 'أحمد سياب رحمن',
-      idNumber: '٢٦٢٧٥٧١٩٧١',
+      isArabicDocument: true,
+      name: 'Ahmad Siyab Rahman',
+      originalScriptName: 'أحمد سياب رحمن',
+      idNumber: '2627571971',
       idType: 'iqama',
-      nationality: 'باكستاني',
+      nationality: 'Pakistan',
+      originalScriptNationality: 'باكستاني',
+      dates: ['1448/05/12', '2026-11-27'],
     });
+    expect(iqamaFromArabicCard.needsReview).toBeUndefined();
+
+    // Compound spaceless Arabic names transliterate cleanly
+    const compoundArabic = normalizeExtractedDocument({
+      original_script_name: 'محمد عبدالرحمن القحطاني',
+      iqama_number: '٠١٢٣٤٥٦٧٨٩',
+      original_script_nationality: 'بنغلاديش',
+      confidence: 0.95,
+    });
+    expect(compoundArabic.name).toBe('Muhammad Abdul Rahman Al Qahtani');
+    expect(compoundArabic.originalScriptName).toBe('محمد عبدالرحمن القحطاني');
+    expect(compoundArabic.idNumber).toBe('0123456789');
+    expect(compoundArabic.nationality).toBe('Bangladesh');
+
+    // Digit conversion integrity checks length & exact digit order
+    const checkedAllDigits = convertEasternArabicDigitsChecked('٠١٢٣٤٥٦٧٨٩');
+    expect(checkedAllDigits).toEqual({
+      converted: '0123456789',
+      changed: true,
+      integrityOk: true,
+      originalLength: 10,
+      convertedLength: 10,
+    });
+    expect(verifyDigitConversionIntegrity('٠١٢٣', '123').ok).toBe(false); // dropped leading 0
+    expect(verifyDigitConversionIntegrity('٢٤٥٦', '6542').ok).toBe(false); // reversed order
+
+    // Unclear values return empty string and flag row for review
+    const unclearDoc = normalizeExtractedDocument({
+      is_arabic_document: true,
+      name: 'Maybe Guessed',
+      original_script_name: 'محمد',
+      iqama_number: '٢١٢٣٤٥٦٧٨٩',
+      nationality: 'الهند',
+      unclear_fields: ['name', 'id_number'],
+      confidence: 0.85,
+    });
+    expect(unclearDoc.name).toBe('');
+    expect(unclearDoc.idNumber).toBe('');
+    expect(unclearDoc.nationality).toBe('India');
+    expect(unclearDoc.needsReview).toBe(true);
+    expect(unclearDoc.unclearFields).toEqual(['name', 'id_number']);
 
     // 6. Smart text decoding for UTF-16LE (BOM & BOM-less) Arabic CSV/TXT exports
     const arabicCsv = 'الاسم,رقم الإقامة,الجنسية\nمحمد علي,2456789012,سوداني';

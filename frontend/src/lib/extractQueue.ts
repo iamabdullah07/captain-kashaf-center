@@ -4,7 +4,7 @@ import { normalizeIdKeyForGrouping, type ExtractTableRow } from './extractHelper
 export const DEFAULT_EXTRACTION_CONCURRENCY = 8;
 export const MAX_EXTRACTION_CONCURRENCY = 10;
 export const EXTRACTION_MAX_RETRIES = 2;
-export const EXTRACT_PROMPT_VERSION = 'v3-verbatim';
+export const EXTRACT_PROMPT_VERSION = 'v4-arabic-country-rules';
 
 export function resolveExtractionConcurrency(requested?: number): number {
   const base =
@@ -336,14 +336,19 @@ export function applyVerifiedExtractionResult(
     const updated: ExtractTableRow = {
       ...existing,
       status: 'done',
+      isArabicDocument: doc.isArabicDocument,
       name: doc.name ?? '',
       originalScriptName: doc.originalScriptName,
       idNumber: doc.idNumber ?? '',
       idType: doc.idType,
       nationality: doc.nationality ?? '',
       originalScriptNationality: doc.originalScriptNationality,
+      dates: doc.dates,
       mrzMismatch: Boolean(doc.mrzMismatch),
       mrzDocumentNumber: doc.mrzDocumentNumber,
+      needsReview: Boolean(doc.needsReview),
+      unclearFields: doc.unclearFields,
+      unknownNationality: Boolean(doc.unknownNationality),
       warnings: doc.warnings,
       confidence: doc.confidence,
       pageNumber: doc.pageNumber ?? existing.pageNumber,
@@ -365,14 +370,19 @@ export function applyVerifiedExtractionResult(
     rowId: docIdx === 0 ? existing.rowId : `${existing.jobId}#${docIdx}`,
     displayOrder: existing.displayOrder + docIdx * 0.001,
     status: 'done',
+    isArabicDocument: doc.isArabicDocument,
     name: doc.name ?? '',
     originalScriptName: doc.originalScriptName,
     idNumber: doc.idNumber ?? '',
     idType: doc.idType,
     nationality: doc.nationality ?? '',
     originalScriptNationality: doc.originalScriptNationality,
+    dates: doc.dates,
     mrzMismatch: Boolean(doc.mrzMismatch),
     mrzDocumentNumber: doc.mrzDocumentNumber,
+    needsReview: Boolean(doc.needsReview),
+    unclearFields: doc.unclearFields,
+    unknownNationality: Boolean(doc.unknownNationality),
     warnings: doc.warnings,
     confidence: doc.confidence,
     pageNumber: doc.pageNumber ?? existing.pageNumber,
@@ -437,6 +447,9 @@ export function mergeExtractRows(
   const mergedWarnings = Array.from(
     new Set(sortedByOrder.flatMap((r) => r.warnings ?? []))
   );
+  const mergedUnclear = Array.from(
+    new Set(sortedByOrder.flatMap((r) => r.unclearFields ?? []))
+  );
   const mergedName = pickFirstNonEmpty(sortedByOrder.map((r) => r.name));
   const mergedId = pickFirstNonEmpty(sortedByOrder.map((r) => r.idNumber));
   const mergedNat = pickFirstNonEmpty(sortedByOrder.map((r) => r.nationality));
@@ -447,6 +460,7 @@ export function mergeExtractRows(
 
   const mergedRow: ExtractTableRow = {
     ...primary,
+    isArabicDocument: sortedByOrder.some((r) => r.isArabicDocument),
     fileName: mergedSources,
     name: mergedName,
     originalScriptName: mergedOrigName || undefined,
@@ -455,6 +469,9 @@ export function mergeExtractRows(
     nationality: mergedNat,
     originalScriptNationality: mergedOrigNat || undefined,
     mrzMismatch: sortedByOrder.some((r) => r.mrzMismatch),
+    unknownNationality: sortedByOrder.some((r) => r.unknownNationality),
+    unclearFields: mergedUnclear.length > 0 ? mergedUnclear : undefined,
+    needsReview: sortedByOrder.some((r) => r.needsReview),
     warnings: mergedWarnings.length > 0 ? mergedWarnings : undefined,
     manuallyEdited: true,
   };

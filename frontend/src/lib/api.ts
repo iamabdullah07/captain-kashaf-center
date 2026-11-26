@@ -795,14 +795,19 @@ export interface IngestExtractResponse {
 
 export interface ExtractedDocumentRecord {
   pageNumber: number | null;
+  isArabicDocument?: boolean;
   name: string | null;
   originalScriptName?: string;
   idNumber: string | null;
   idType: ExtractedIdType | null;
   nationality: string | null;
   originalScriptNationality?: string;
+  dates?: string[];
   mrzMismatch?: boolean;
   mrzDocumentNumber?: string;
+  needsReview?: boolean;
+  unclearFields?: string[];
+  unknownNationality?: boolean;
   warnings?: string[];
   confidence: number | null;
 }
