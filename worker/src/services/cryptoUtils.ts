@@ -59,6 +59,14 @@ export async function sha256Hex(input: string): Promise<string> {
   return bytesToHex(new Uint8Array(digest));
 }
 
+/** SHA-256 hex digest of raw binary bytes (used for content-addressed cache keys). */
+export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest('SHA-256', copy.buffer as ArrayBuffer);
+  return bytesToHex(new Uint8Array(digest));
+}
+
 /** Constant-time byte array equality check. */
 export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;

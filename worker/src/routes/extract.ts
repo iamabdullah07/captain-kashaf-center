@@ -18,7 +18,6 @@ import {
   sha256Hex,
 } from '../services/cryptoUtils';
 import {
-  extractBatchWithGemini,
   extractDocumentWithGemini,
   GeminiExtractionError,
 } from '../services/geminiExtractor';
@@ -196,7 +195,7 @@ async function enforceRunRateLimit(c: Context<{ Bindings: Env }>): Promise<Respo
   const rate = await checkRateLimit({
     db: c.env.DB,
     key: `extract_run:${ip}`,
-    limit: 60,
+    limit: 180,
     windowMs: 60 * 1000,
   });
   if (!rate.allowed) {
@@ -211,17 +210,20 @@ async function enforceRunRateLimit(c: Context<{ Bindings: Env }>): Promise<Respo
 
 async function handleExtractionErrorResponse(
   c: Context<{ Bindings: Env }>,
-  err: unknown
+  err: unknown,
+  jobId?: string
 ): Promise<Response> {
   const quota = await getPublicQuotaSnapshot({ env: c.env }).catch(() => undefined);
+  const jobIdField = jobId !== undefined ? { jobId } : {};
   if (err instanceof GeminiExtractionError) {
     return c.json(
-      { error: err.message, attempts: err.attempts, ...(quota ? { quota } : {}) },
+      { ...jobIdField, error: err.message, attempts: err.attempts, ...(quota ? { quota } : {}) },
       err.statusCode as 400 | 429 | 502 | 503 | 504
     );
   }
   return c.json(
     {
+      ...jobIdField,
       error: err instanceof Error ? err.message : 'Extraction failed.',
       ...(quota ? { quota } : {}),
     },
@@ -323,7 +325,7 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
     const activeKeyCount = pool.length;
     const effectiveConcurrency =
       activeKeyCount > 0
-        ? Math.min(settings.concurrency, Math.max(4, activeKeyCount * 3))
+        ? Math.min(settings.concurrency, Math.max(8, activeKeyCount * 4))
         : 1;
     const quota = await getPublicQuotaSnapshot({ env: c.env });
 
@@ -369,7 +371,7 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
   app.post('/ingest', async (c) => {
     const ip = getClientIp(c.req.raw);
     const uploadRateLimit = getUploadRateLimitConfig(c.env);
-    const ingestLimit = Math.max(uploadRateLimit.maxUploads * 4, 40);
+    const ingestLimit = Math.max(uploadRateLimit.maxUploads * 8, 120);
     const rate = await checkRateLimit({
       db: c.env.DB,
       key: `extract_ingest:${ip}`,
@@ -709,12 +711,13 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
     }
   });
 
-  // Run AI extraction for one ingested file
+  // Run AI extraction for one ingested file / page, echoing jobId unchanged
   app.post('/run', async (c) => {
     const rateLimited = await enforceRunRateLimit(c);
     if (rateLimited) return rateLimited;
 
     let body: {
+      jobId?: unknown;
       fileId?: string;
       model?: string;
       allowFallback?: boolean;
@@ -726,9 +729,17 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
       return c.json({ error: 'Invalid JSON request body.' }, 400);
     }
 
+    let jobId: string | undefined;
+    if (body.jobId !== undefined) {
+      if (typeof body.jobId !== 'string' || !body.jobId.trim() || body.jobId.trim().length > 128) {
+        return c.json({ error: 'jobId must be a non-empty string (max 128 chars).' }, 400);
+      }
+      jobId = body.jobId.trim();
+    }
+
     const fileId = (body.fileId ?? '').trim();
     if (!fileId) {
-      return c.json({ error: 'fileId is required.' }, 400);
+      return c.json({ ...(jobId !== undefined ? { jobId } : {}), error: 'fileId is required.' }, 400);
     }
 
     const auth = await verifyExtractionFileToken(c, fileId);
@@ -769,6 +780,7 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
 
       return c.json({
         ok: true,
+        ...(jobId !== undefined ? { jobId } : {}),
         fileId: row.id,
         modelUsed: outcome.modelUsed,
         durationMs: outcome.durationMs,
@@ -778,17 +790,18 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
         attempts: outcome.attempts,
       });
     } catch (err) {
-      return handleExtractionErrorResponse(c, err);
+      return handleExtractionErrorResponse(c, err, jobId);
     }
   });
 
-  // Run multi-file single-call AI extraction for up to maxBatchItems small inline files
+  // Legacy endpoint kept only for graceful rollout overlap: executes one independent
+  // Gemini request per item (never combining multiple images into one Gemini request).
   app.post('/run-batch', async (c) => {
     const rateLimited = await enforceRunRateLimit(c);
     if (rateLimited) return rateLimited;
 
     let body: {
-      items?: Array<{ fileId?: string; accessToken?: string }>;
+      items?: Array<{ fileId?: string; accessToken?: string; jobId?: string }>;
       model?: string;
       allowFallback?: boolean;
       excludeModels?: string[];
@@ -801,26 +814,23 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
 
     const rawItems = Array.isArray(body.items) ? body.items : [];
     if (rawItems.length === 0) {
-      return c.json({ error: 'At least one batch item is required.' }, 400);
+      return c.json({ error: 'At least one item is required.' }, 400);
     }
-    if (rawItems.length > GEMINI_MODEL_CONFIG.maxBatchItems) {
-      return c.json(
-        { error: `At most ${GEMINI_MODEL_CONFIG.maxBatchItems} files can be extracted in one batch.` },
-        400
-      );
+    if (rawItems.length > 4) {
+      return c.json({ error: 'At most 4 items are allowed per request.' }, 400);
     }
 
     const headerFallbackToken = (c.req.header('X-Extract-Token') ?? '').trim();
-    const verifiedRows: ExtractionFileRow[] = [];
+    const verifiedItems: Array<{ row: ExtractionFileRow; jobId?: string }> = [];
     const seenIds = new Set<string>();
 
     for (const item of rawItems) {
       const fileId = (item?.fileId ?? '').trim();
       if (!fileId) {
-        return c.json({ error: 'Each batch item must include a valid fileId.' }, 400);
+        return c.json({ error: 'Each item must include a valid fileId.' }, 400);
       }
       if (seenIds.has(fileId)) {
-        return c.json({ error: `Duplicate fileId in batch: ${fileId}` }, 400);
+        return c.json({ error: `Duplicate fileId: ${fileId}` }, 400);
       }
       seenIds.add(fileId);
 
@@ -829,25 +839,24 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
       if (!auth.ok) {
         return c.json({ error: auth.error, fileId }, auth.status);
       }
-      verifiedRows.push(auth.row);
+      verifiedItems.push({
+        row: auth.row,
+        jobId: typeof item?.jobId === 'string' && item.jobId.trim() ? item.jobId.trim() : undefined,
+      });
     }
 
-    const totalBytes = verifiedRows.reduce((sum, r) => sum + r.size_bytes, 0);
-    if (totalBytes > GEMINI_MODEL_CONFIG.maxBatchInlineBytes) {
-      return c.json(
-        { error: 'Combined batch payload exceeds inline size limit; process items individually.' },
-        400
-      );
-    }
+    const settings = await getExtractSettings(c.env);
+    const inlineThresholdBytes = settings.inline_threshold_mb * 1024 * 1024;
+    const startedAt = Date.now();
 
-    try {
-      const outcome = await extractBatchWithGemini({
-        env: c.env,
-        items: verifiedRows.map((row) => ({
-          fileId: row.id,
+    const outcomes = await Promise.allSettled(
+      verifiedItems.map(async ({ row, jobId }) => {
+        const outcome = await extractDocumentWithGemini({
+          env: c.env,
           mimeType: row.mime_type,
           displayName: row.original_name,
           sizeBytes: row.size_bytes,
+          inlineThresholdBytes,
           loadBytes: async () => {
             const obj = await c.env.FILES.get(row.r2_key);
             if (!obj) {
@@ -858,31 +867,70 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
             }
             return new Uint8Array(await obj.arrayBuffer());
           },
-        })),
-        requestedModel: body.model ?? 'auto',
-        allowFallback: Boolean(body.allowFallback),
-        excludeModels: Array.isArray(body.excludeModels) ? body.excludeModels : [],
-        fetchImpl: deps.geminiFetchImpl,
-        sleepImpl: deps.sleepImpl,
-      });
+          openStream: async () => {
+            const obj = await c.env.FILES.get(row.r2_key);
+            if (!obj) {
+              throw new GeminiExtractionError(
+                `Uploaded source file (${row.original_name}) is missing from storage.`,
+                404
+              );
+            }
+            return obj.body;
+          },
+          requestedModel: body.model ?? 'auto',
+          allowFallback: Boolean(body.allowFallback),
+          excludeModels: Array.isArray(body.excludeModels) ? body.excludeModels : [],
+          fetchImpl: deps.geminiFetchImpl,
+          sleepImpl: deps.sleepImpl,
+        });
+        return { row, jobId, outcome };
+      })
+    );
 
-      const quota = await getPublicQuotaSnapshot({
-        env: c.env,
-        preferredKeyHash: outcome.keyHashUsed,
-      });
+    const results: Array<{ fileId: string; jobId?: string; documents: unknown[] }> = [];
+    const attempts: Array<{ model: string; status: 'ok' | 'retry' | 'failed'; reason?: string }> = [];
+    let modelUsed = '';
+    let keyHashUsed: string | null = null;
+    const tokenUsage = { promptTokens: 0, outputTokens: 0, totalTokens: 0 };
+    let firstError: unknown = null;
 
-      return c.json({
-        ok: true,
-        modelUsed: outcome.modelUsed,
-        durationMs: outcome.durationMs,
-        tokenUsage: outcome.tokenUsage,
-        quota,
-        results: outcome.items,
-        attempts: outcome.attempts,
-      });
-    } catch (err) {
-      return handleExtractionErrorResponse(c, err);
+    for (const settled of outcomes) {
+      if (settled.status === 'fulfilled') {
+        const { row, jobId, outcome } = settled.value;
+        results.push({
+          fileId: row.id,
+          ...(jobId !== undefined ? { jobId } : {}),
+          documents: outcome.documents,
+        });
+        modelUsed = modelUsed || outcome.modelUsed;
+        keyHashUsed = keyHashUsed ?? outcome.keyHashUsed;
+        tokenUsage.promptTokens += outcome.tokenUsage.promptTokens;
+        tokenUsage.outputTokens += outcome.tokenUsage.outputTokens;
+        tokenUsage.totalTokens += outcome.tokenUsage.totalTokens;
+        attempts.push(...outcome.attempts);
+      } else if (!firstError) {
+        firstError = settled.reason;
+      }
     }
+
+    if (results.length === 0 && firstError) {
+      return handleExtractionErrorResponse(c, firstError);
+    }
+
+    const quota = await getPublicQuotaSnapshot({
+      env: c.env,
+      preferredKeyHash: keyHashUsed,
+    });
+
+    return c.json({
+      ok: true,
+      modelUsed,
+      durationMs: Math.max(1, Date.now() - startedAt),
+      tokenUsage,
+      quota,
+      results,
+      attempts,
+    });
   });
 
   // Private token-gated preview stream for row thumbnails

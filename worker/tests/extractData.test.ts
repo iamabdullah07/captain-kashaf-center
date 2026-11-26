@@ -5,7 +5,9 @@ import { GEMINI_MODEL_CONFIG, resolveModelOrder } from '../src/config/geminiMode
 import { createApp } from '../src/index';
 import { createExtractRoutes } from '../src/routes/extract';
 import { cleanupExpiredExtractionFiles } from '../src/services/cleanup';
+import { sha256HexBytes } from '../src/services/cryptoUtils';
 import {
+  extractMrzDocumentNumber,
   normalizeExtractedDocument,
   normalizeExtractedName,
   normalizeNationalityDemonym,
@@ -58,53 +60,94 @@ async function signupAndGetCookie(app: ReturnType<typeof createApp>, env: Return
 }
 
 describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation & API', () => {
-  it('enforces strict ID priority (passport > iqama > national_id > visa) and normalizations', () => {
-    // 1. Passport beats iqama, national_id, visa
+  it('enforces strict ID priority (passport > iqama > national_id > visa) and verbatim passthrough', () => {
+    // 1. Passport beats iqama, national_id, visa — preserving printed formatting
     const p1 = pickPriorityId({
       passport_number: 'AB-123 4567',
       iqama_number: '2456789012',
       national_id_number: '35202-1234567-1',
       visa_number: 'V99887766',
     });
-    expect(p1).toEqual({ idNumber: 'AB1234567', idType: 'passport' });
+    expect(p1).toEqual({ idNumber: 'AB-123 4567', idType: 'passport' });
 
     // 2. Iqama beats national_id & visa when no passport
     const p2 = pickPriorityId({
-      passport_number: null,
+      passport_number: '',
       iqama_number: '2456-7890-12',
       national_id_number: '3520212345671',
       visa_number: 'V11223344',
     });
-    expect(p2).toEqual({ idNumber: '2456789012', idType: 'iqama' });
+    expect(p2).toEqual({ idNumber: '2456-7890-12', idType: 'iqama' });
 
     // 3. National ID beats visa
     const p3 = pickPriorityId({
       national_id_number: '35202-9876543-2',
       visa_number: 'V11223344',
     });
-    expect(p3).toEqual({ idNumber: '3520298765432', idType: 'national_id' });
+    expect(p3).toEqual({ idNumber: '35202-9876543-2', idType: 'national_id' });
 
     // 4. Visa used only when top 3 are absent
     const p4 = pickPriorityId({
       passport_number: 'N/A',
       visa_number: '6012-3344-55',
     });
-    expect(p4).toEqual({ idNumber: '6012334455', idType: 'visa' });
+    expect(p4).toEqual({ idNumber: '6012-3344-55', idType: 'visa' });
 
-    // Name & nationality demonym normalization
+    // Name & nationality pass through verbatim (no demonym rewriting or forced uppercasing)
     const norm = normalizeExtractedDocument({
-      name: 'محمد علي / Muhammad Ali Khan',
-      passport_number: 'pk 9988-776',
-      nationality: 'Islamic Republic of Pakistan',
+      name: '  Muhammad Ali Khan  ',
+      original_script_name: 'محمد علي خان',
+      passport_number: '  pk 9988-776  ',
+      nationality: '  Pakistan  ',
+      original_script_nationality: 'باكستان',
       confidence: 0.94,
     });
-    expect(norm.name).toBe('MUHAMMAD ALI KHAN');
-    expect(norm.idNumber).toBe('PK9988776');
+    expect(norm.name).toBe('Muhammad Ali Khan');
+    expect(norm.originalScriptName).toBe('محمد علي خان');
+    expect(norm.idNumber).toBe('pk 9988-776');
     expect(norm.idType).toBe('passport');
-    expect(norm.nationality).toBe('PAKISTANI');
-    expect(normalizeNationalityDemonym('India')).toBe('INDIAN');
-    expect(normalizeNationalityDemonym('KSA')).toBe('SAUDI');
-    expect(normalizeNationalityDemonym('Unknown')).toBeNull();
+    expect(norm.nationality).toBe('Pakistan');
+    expect(norm.originalScriptNationality).toBe('باكستان');
+
+    // Explicit passthrough assertions for Pakistan, Pakistani, USA, United States
+    expect(normalizeNationalityDemonym('Pakistan')).toBe('Pakistan');
+    expect(normalizeNationalityDemonym('PAKISTAN')).toBe('PAKISTAN');
+    expect(normalizeNationalityDemonym('Pakistani')).toBe('Pakistani');
+    expect(normalizeNationalityDemonym('USA')).toBe('USA');
+    expect(normalizeNationalityDemonym('United States')).toBe('United States');
+    expect(normalizeNationalityDemonym('UNITED STATES OF AMERICA')).toBe('UNITED STATES OF AMERICA');
+    expect(normalizeNationalityDemonym('Bangladesh')).toBe('Bangladesh');
+    expect(normalizeNationalityDemonym('Bangladeshi')).toBe('Bangladeshi');
+    expect(normalizeNationalityDemonym('Unknown')).toBe('');
+
+    // Passport MRZ cross-check: warns without silently overwriting printed document number
+    const mrzDisagree = normalizeExtractedDocument({
+      name: 'Jane Doe',
+      passport_number: 'A1234567',
+      mrz_line1: 'P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<',
+      mrz_line2: 'L898902C36UTO7408122F1204159ZE184226B<<<<<10',
+      nationality: 'USA',
+    });
+    expect(mrzDisagree.idNumber).toBe('A1234567');
+    expect(mrzDisagree.mrzMismatch).toBe(true);
+    expect(mrzDisagree.mrzDocumentNumber).toBe('L898902C3');
+    expect(mrzDisagree.warnings?.[0]).toContain('L898902C3');
+
+    const mrzMatch = normalizeExtractedDocument({
+      name: 'Anna Maria Eriksson',
+      passport_number: 'L898902C3',
+      mrz_line2: 'L898902C36UTO7408122F1204159ZE184226B<<<<<10',
+      nationality: 'UTO',
+    });
+    expect(mrzMatch.idNumber).toBe('L898902C3');
+    expect(mrzMatch.mrzMismatch).toBeUndefined();
+    expect(extractMrzDocumentNumber({ mrz_line2: 'L898902C36UTO7408122F1204159ZE184226B<<<<<10' })).toBe('L898902C3');
+
+    // Empty / missing fields return "" (never null or guessed)
+    const emptyDoc = normalizeExtractedDocument({ name: '', passport_number: '', nationality: '' });
+    expect(emptyDoc.name).toBe('');
+    expect(emptyDoc.idNumber).toBe('');
+    expect(emptyDoc.nationality).toBe('');
   });
 
   it('resolves model priority order from centralized config for auto and manual modes', () => {
@@ -300,7 +343,8 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     };
     const { fileId, accessToken } = ingestData.items[0];
 
-    // Run extraction with Auto fallback
+    // Run extraction with Auto fallback and jobId round-trip
+    const jobId = 'job-uuid-roundtrip-1';
     const runRes = await app.request(
       'https://worker.local/api/extract/run',
       {
@@ -309,12 +353,13 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
           'Content-Type': 'application/json',
           'X-Extract-Token': accessToken,
         },
-        body: JSON.stringify({ fileId, model: 'auto' }),
+        body: JSON.stringify({ jobId, fileId, model: 'auto' }),
       },
       env
     );
     expect(runRes.status).toBe(200);
     const runData = (await runRes.json()) as {
+      jobId?: string;
       modelUsed: string;
       tokenUsage: { promptTokens: number; outputTokens: number; totalTokens: number };
       quota: {
@@ -329,6 +374,7 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       documents: Array<{ name: string; idNumber: string; idType: string; nationality: string }>;
     };
 
+    expect(runData.jobId).toBe(jobId);
     expect(runData.modelUsed).toBe('gemini-3.5-flash-lite');
     expect(runData.tokenUsage).toEqual({ promptTokens: 1200, outputTokens: 300, totalTokens: 1500 });
     expect(runData.quota).toMatchObject({
@@ -343,9 +389,9 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     });
     expect(runData.documents[0]).toMatchObject({
       name: 'AHMED RAZA',
-      idNumber: '2345678901',
+      idNumber: '2345-6789-01',
       idType: 'iqama',
-      nationality: 'PAKISTANI',
+      nationality: 'Pakistan',
     });
     expect(seenKeys.some((k) => k.includes('One'))).toBe(true);
     expect(seenKeys.some((k) => k.includes('Two'))).toBe(true);
@@ -502,9 +548,9 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     expect(body.documents[1]).toMatchObject({
       pageNumber: 2,
       name: 'OMAR FAROOQ',
-      idNumber: '4210155667789',
+      idNumber: '42101-5566778-9',
       idType: 'national_id',
-      nationality: 'EMIRATI',
+      nationality: 'UAE',
     });
   });
 
@@ -790,7 +836,7 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     expect(await xlsxPreview.text()).toContain('| RAJESH KUMAR | INDIAN | 2599887766 |');
   });
 
-  it('applies per-model 429 cooldown with 1 key, falls back to 3.5-flash-lite, batches 4 images in 1 call, and clears cooldown via Admin', async () => {
+  it('applies per-model 429 cooldown with 1 key, falls back to 3.5-flash-lite, sends 1 file per Gemini call with temperature=0, and clears cooldown via Admin', async () => {
     const env = createTestEnv({
       GEMINI_API_KEYS: '',
     });
@@ -819,6 +865,8 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
 
     const seenModels: string[] = [];
     const seenThinkingLevels: Array<string | undefined> = [];
+    const seenTemperatures: Array<number | undefined> = [];
+    const seenInlinePartsCounts: number[] = [];
     let geminiCallCount = 0;
 
     const mockFetch: typeof fetch = async (input, init) => {
@@ -829,9 +877,16 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       seenModels.push(model);
 
       const reqBody = JSON.parse(String(init?.body ?? '{}')) as {
-        generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+        contents?: Array<{ parts?: Array<{ inlineData?: unknown }> }>;
+        generationConfig?: {
+          temperature?: number;
+          thinkingConfig?: { thinkingLevel?: string };
+        };
       };
       seenThinkingLevels.push(reqBody.generationConfig?.thinkingConfig?.thinkingLevel);
+      seenTemperatures.push(reqBody.generationConfig?.temperature);
+      const inlineCount = (reqBody.contents?.[0]?.parts ?? []).filter((p) => Boolean(p.inlineData)).length;
+      seenInlinePartsCounts.push(inlineCount);
 
       // Simulate single-key 3.6-flash daily free-tier limit (429 with retryDelay)
       if (model === 'gemini-3.6-flash') {
@@ -849,7 +904,7 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
         );
       }
 
-      // Batch response on fallback model gemini-3.5-flash-lite
+      // Single-document response on fallback model gemini-3.5-flash-lite
       return new Response(
         JSON.stringify({
           candidates: [
@@ -858,11 +913,20 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
                 parts: [
                   {
                     text: JSON.stringify({
-                      batch_items: [
-                        { file_index: 0, documents: [{ name: 'PERSON ONE', passport_number: 'P111', iqama_number: null, national_id_number: null, visa_number: null, nationality: 'Pakistan' }] },
-                        { file_index: 1, documents: [{ name: 'PERSON TWO', passport_number: null, iqama_number: '2222222222', national_id_number: null, visa_number: null, nationality: 'India' }] },
-                        { file_index: 2, documents: [{ name: 'PERSON THREE', passport_number: 'P333', iqama_number: null, national_id_number: null, visa_number: null, nationality: 'Egypt' }] },
-                        { file_index: 3, documents: [{ name: 'PERSON FOUR', passport_number: null, iqama_number: null, national_id_number: '3520212345671', visa_number: null, nationality: 'Bangladesh' }] },
+                      documents: [
+                        {
+                          name: 'Person One',
+                          original_script_name: '',
+                          passport_number: 'P111',
+                          iqama_number: '',
+                          national_id_number: '',
+                          visa_number: '',
+                          mrz_line1: '',
+                          mrz_line2: '',
+                          mrz_document_number: '',
+                          nationality: 'Pakistan',
+                          original_script_nationality: '',
+                        },
                       ],
                     }),
                   },
@@ -870,62 +934,76 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
               },
             },
           ],
-          usageMetadata: { promptTokenCount: 2000, candidatesTokenCount: 400, totalTokenCount: 2400 },
+          usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 100, totalTokenCount: 600 },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     };
 
-    const batchApp = new Hono<{ Bindings: typeof env }>();
-    batchApp.route('/api/extract', createExtractRoutes({ geminiFetchImpl: mockFetch, sleepImpl: async () => {} }));
+    const runApp = new Hono<{ Bindings: typeof env }>();
+    runApp.route('/api/extract', createExtractRoutes({ geminiFetchImpl: mockFetch, sleepImpl: async () => {} }));
 
-    // Ingest 4 small images
-    const batchInputs: Array<{ fileId: string; accessToken: string }> = [];
-    for (let i = 0; i < 4; i++) {
-      const ing = await batchApp.request(
-        'https://worker.local/api/extract/ingest',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'Content-Length': String(PNG_BYTES.byteLength),
-            'X-File-Name': `img_${i}.png`,
-          },
-          body: PNG_BYTES,
-        },
-        env
-      );
-      expect(ing.status).toBe(201);
-      const ingJson = (await ing.json()) as { items: Array<{ fileId: string; accessToken: string }> };
-      batchInputs.push(ingJson.items[0]);
-    }
+    // Ingest 2 distinct images with the same filename ("image.jpg") and verify SHA-256 differs
+    const imgBytesA = new Uint8Array([...PNG_BYTES, 1]);
+    const imgBytesB = new Uint8Array([...PNG_BYTES, 2]);
+    expect(await sha256HexBytes(imgBytesA)).not.toBe(await sha256HexBytes(imgBytesB));
 
-    const batchRes = await batchApp.request(
-      'https://worker.local/api/extract/run-batch',
+    const ingA = await runApp.request(
+      'https://worker.local/api/extract/ingest',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: batchInputs, model: 'auto' }),
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(imgBytesA.byteLength),
+          'X-File-Name': 'image.png',
+        },
+        body: imgBytesA,
       },
       env
     );
-    expect(batchRes.status).toBe(200);
-    const batchJson = (await batchRes.json()) as {
+    expect(ingA.status).toBe(201);
+    const itemA = ((await ingA.json()) as { items: Array<{ fileId: string; accessToken: string }> }).items[0];
+
+    // Rejects blank jobId cleanly
+    const badJobRes = await runApp.request(
+      'https://worker.local/api/extract/run',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Extract-Token': itemA.accessToken },
+        body: JSON.stringify({ jobId: '   ', fileId: itemA.fileId, model: 'auto' }),
+      },
+      env
+    );
+    expect(badJobRes.status).toBe(400);
+
+    const runRes = await runApp.request(
+      'https://worker.local/api/extract/run',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Extract-Token': itemA.accessToken },
+        body: JSON.stringify({ jobId: 'job-single-1', fileId: itemA.fileId, model: 'auto' }),
+      },
+      env
+    );
+    expect(runRes.status).toBe(200);
+    const runJson = (await runRes.json()) as {
       ok: boolean;
+      jobId: string;
       modelUsed: string;
-      results: Array<{ fileId: string; documents: Array<{ name: string; idNumber: string; idType: string; nationality: string }> }>;
+      documents: Array<{ name: string; idNumber: string; idType: string; nationality: string }>;
       quota: { activeKeyStatus: string; cooledDownModels?: string[]; tokensUsedToday: number };
     };
 
-    expect(geminiCallCount).toBe(2); // 1 rejected 429 on 3.6-flash + 1 batched 200 OK on 3.5-flash-lite
+    expect(geminiCallCount).toBe(2); // 1 rejected 429 on 3.6-flash + 1 single-image 200 OK on 3.5-flash-lite
     expect(seenModels).toEqual(['gemini-3.6-flash', 'gemini-3.5-flash-lite']);
     expect(seenThinkingLevels).toEqual(['minimal', 'minimal']);
-    expect(batchJson.modelUsed).toBe('gemini-3.5-flash-lite');
-    expect(batchJson.results).toHaveLength(4);
-    expect(batchJson.results[0].documents[0]).toMatchObject({ name: 'PERSON ONE', idNumber: 'P111', nationality: 'PAKISTANI' });
-    expect(batchJson.results[3].documents[0]).toMatchObject({ name: 'PERSON FOUR', idNumber: '3520212345671', idType: 'national_id', nationality: 'BANGLADESHI' });
-    expect(batchJson.quota.activeKeyStatus).toBe('ready');
-    expect(batchJson.quota.cooledDownModels).toEqual(['gemini-3.6-flash']);
+    expect(seenTemperatures).toEqual([0, 0]);
+    expect(seenInlinePartsCounts).toEqual([1, 1]); // Strictly 1 file per Gemini request
+    expect(runJson.jobId).toBe('job-single-1');
+    expect(runJson.modelUsed).toBe('gemini-3.5-flash-lite');
+    expect(runJson.documents[0]).toMatchObject({ name: 'Person One', idNumber: 'P111', nationality: 'Pakistan' });
+    expect(runJson.quota.activeKeyStatus).toBe('ready');
+    expect(runJson.quota.cooledDownModels).toEqual(['gemini-3.6-flash']);
 
     // Clear cooldown via Admin PATCH clears per-model cooldowns as well
     const clearRes = await fullApp.request(
@@ -949,66 +1027,56 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     expect(cfgJson.quota.cooledDownModels).toEqual([]);
   });
 
-  it('extracts and normalizes Arabic-only names, nationalities, Eastern Arabic digits, distractors, and Arabic text encodings', async () => {
-    // 1. Arabic-only name transliteration + label stripping
-    expect(normalizeExtractedName('الاسم: محمد بن عبد الله القحطاني')).toBe('MUHAMMAD BIN ABDULLAH AL QAHTANI');
-    expect(normalizeExtractedName('أحمد علي خان')).toBe('AHMAD ALI KHAN');
+  it('preserves printed Arabic/Latin scripts, rejects placeholders/headers, and decodes Arabic text encodings', async () => {
+    // 1. Arabic-only name preserved verbatim after label stripping (no transliteration)
+    expect(normalizeExtractedName('الاسم: محمد بن عبد الله القحطاني')).toBe('محمد بن عبد الله القحطاني');
+    expect(normalizeExtractedName('أحمد علي خان')).toBe('أحمد علي خان');
 
-    // 2. Bilingual name still prefers printed English spelling
-    expect(normalizeExtractedName('محمد علي / Muhammad Ali Khan')).toBe('MUHAMMAD ALI KHAN');
+    // 2. Bilingual name preserves English spelling & case verbatim and stores original script optionally
+    const bilingual = normalizeExtractedDocument({
+      name: '  Muhammad Ali Khan  ',
+      original_script_name: 'محمد علي',
+      passport_number: 'AB-1234',
+      nationality: 'Pakistani',
+      original_script_nationality: 'باكستاني',
+    });
+    expect(bilingual.name).toBe('Muhammad Ali Khan');
+    expect(bilingual.originalScriptName).toBe('محمد علي');
+    expect(bilingual.nationality).toBe('Pakistani');
+    expect(bilingual.originalScriptNationality).toBe('باكستاني');
 
-    // 3. Rejects Saudi card header / boilerplate names and falls back to arabic_name
-    expect(normalizeExtractedName('KINGDOM OF SAUDI ARABIA')).toBeNull();
-    expect(normalizeExtractedName('المملكة العربية السعودية')).toBeNull();
+    // 3. Rejects Saudi card header / boilerplate names and falls back to original_script_name / arabic_name
+    expect(normalizeExtractedName('KINGDOM OF SAUDI ARABIA')).toBe('');
+    expect(normalizeExtractedName('المملكة العربية السعودية')).toBe('');
 
-    // 4. Arabic nationality demonyms (country, masculine, feminine, prefixed) + distractor rejection
-    expect(normalizeNationalityDemonym('باكستاني')).toBe('PAKISTANI');
-    expect(normalizeNationalityDemonym('باكستانية')).toBe('PAKISTANI');
-    expect(normalizeNationalityDemonym('الجنسية: سوداني')).toBe('SUDANESE');
-    expect(normalizeNationalityDemonym('بنغلاديشي')).toBe('BANGLADESHI');
-    expect(normalizeNationalityDemonym('المملكة العربية السعودية')).toBe('SAUDI');
-    expect(normalizeNationalityDemonym('مصري')).toBe('EGYPTIAN');
-    expect(normalizeNationalityDemonym('يمني')).toBe('YEMENI');
-    expect(normalizeNationalityDemonym('نيبالي')).toBe('NEPALI');
-    expect(normalizeNationalityDemonym('فلبيني')).toBe('FILIPINO');
-    expect(normalizeNationalityDemonym('إثيوبي')).toBe('ETHIOPIAN');
-    expect(normalizeNationalityDemonym('الرياض')).toBeNull();
-    expect(normalizeNationalityDemonym('RIYADH')).toBeNull();
-    expect(normalizeNationalityDemonym('غير سعودي')).toBeNull();
-    expect(normalizeNationalityDemonym('الإسلام')).toBeNull();
+    // 4. Nationality passthrough for Arabic & English + distractor rejection
+    expect(normalizeNationalityDemonym('باكستاني')).toBe('باكستاني');
+    expect(normalizeNationalityDemonym('الجنسية: سوداني')).toBe('سوداني');
+    expect(normalizeNationalityDemonym('Pakistan')).toBe('Pakistan');
+    expect(normalizeNationalityDemonym('Pakistani')).toBe('Pakistani');
+    expect(normalizeNationalityDemonym('USA')).toBe('USA');
+    expect(normalizeNationalityDemonym('United States')).toBe('United States');
+    expect(normalizeNationalityDemonym('الرياض')).toBe('');
+    expect(normalizeNationalityDemonym('RIYADH')).toBe('');
+    expect(normalizeNationalityDemonym('غير سعودي')).toBe('');
+    expect(normalizeNationalityDemonym('الإسلام')).toBe('');
 
-    // 5. Saudi Iqama reconciliation: header 'SAUDI' overridden by Arabic nationality 'باكستاني', plus Eastern Arabic digits
+    // 5. Saudi card with header boilerplate in `name` falls back to original script name cleanly
     const iqamaFromArabicCard = normalizeExtractedDocument({
       arabic_name: 'أحمد سياب رحمن',
       name: 'KINGDOM OF SAUDI ARABIA',
       iqama_number: '٢٦٢٧٥٧١٩٧١',
-      arabic_nationality: 'باكستاني',
-      nationality: 'SAUDI',
+      nationality: 'باكستاني',
       confidence: 0.91,
     });
     expect(iqamaFromArabicCard).toMatchObject({
-      name: 'AHMAD SIYAB RAHMAN',
-      idNumber: '2627571971',
+      name: 'أحمد سياب رحمن',
+      idNumber: '٢٦٢٧٥٧١٩٧١',
       idType: 'iqama',
-      nationality: 'PAKISTANI',
+      nationality: 'باكستاني',
     });
 
-    // 6. Saudi National ID without separate Arabic nationality keeps SAUDI
-    const saudiNationalId = normalizeExtractedDocument({
-      arabic_name: 'سعد فهد الدوسري',
-      name: null,
-      national_id_number: '١٠٢٣٤٥٦٧٨٩',
-      arabic_nationality: null,
-      nationality: 'SAUDI',
-    });
-    expect(saudiNationalId).toMatchObject({
-      name: 'SAAD FAHD AL DOSARI',
-      idNumber: '1023456789',
-      idType: 'national_id',
-      nationality: 'SAUDI',
-    });
-
-    // 7. Smart text decoding for UTF-16LE (BOM & BOM-less) Arabic CSV/TXT exports
+    // 6. Smart text decoding for UTF-16LE (BOM & BOM-less) Arabic CSV/TXT exports
     const arabicCsv = 'الاسم,رقم الإقامة,الجنسية\nمحمد علي,2456789012,سوداني';
     const utf16LeBytes = new Uint8Array(2 + arabicCsv.length * 2);
     utf16LeBytes[0] = 0xff;
@@ -1025,9 +1093,9 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     const cp1256Bytes = new Uint8Array([0xe3, 0xcd, 0xe3, 0xcf]);
     expect(decodeTextBytesSmart(cp1256Bytes)).toBe('محمد');
 
-    // 8. Security bounds: huge input / repeated prefix / prototype keys do not crash or leak
+    // 7. Security bounds: huge input / prototype keys do not crash or leak
     expect(normalizeExtractedName('ال'.repeat(10000))).toBeTruthy();
-    expect(normalizeNationalityDemonym('constructor')).toBeNull();
-    expect(normalizeNationalityDemonym('__proto__')).toBeNull();
+    expect(normalizeNationalityDemonym('constructor')).toBe('');
+    expect(normalizeNationalityDemonym('__proto__')).toBe('');
   });
 });

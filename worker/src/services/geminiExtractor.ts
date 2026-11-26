@@ -28,23 +28,6 @@ export interface ExtractionAttemptOutcome {
   attempts: Array<{ model: string; status: 'ok' | 'retry' | 'failed'; reason?: string }>;
 }
 
-export interface BatchExtractionItemInput {
-  fileId: string;
-  mimeType: string;
-  displayName: string;
-  sizeBytes: number;
-  loadBytes: () => Promise<Uint8Array>;
-}
-
-export interface BatchExtractionOutcome {
-  modelUsed: string;
-  keyHashUsed: string;
-  tokenUsage: TokenUsageCounts;
-  durationMs: number;
-  attempts: Array<{ model: string; status: 'ok' | 'retry' | 'failed'; reason?: string }>;
-  items: Array<{ fileId: string; documents: NormalizedExtractedDoc[] }>;
-}
-
 export class GeminiExtractionError extends Error {
   statusCode: number;
   attempts: Array<{ model: string; status: 'ok' | 'retry' | 'failed'; reason?: string }>;
@@ -60,63 +43,76 @@ export class GeminiExtractionError extends Error {
   }
 }
 
+// Structured output JSON schema — kept in API generationConfig only, never duplicated in prompt text.
+// Plain string types without enums or minLength/maxLength; validation runs in Worker/client.
 const EXTRACTION_DOC_ITEM_SCHEMA = {
   type: 'object',
   properties: {
     page_number: {
-      type: ['integer', 'null'],
-      description: '1-based page number or table row index if multiple records exist, otherwise null.',
-    },
-    arabic_name: {
-      type: ['string', 'null'],
-      description:
-        'Exact Arabic holder name next to الاسم / الإسم / الاسم الكامل / اسم المقيم / اسم العامل if Arabic appears (NEVER sponsor/employer الكفيل/صاحب العمل, profession المهنة, or headers), else null.',
+      type: 'integer',
+      description: '1-based page number or table row index.',
     },
     name: {
-      type: ['string', 'null'],
-      description:
-        'Holder full name in UPPERCASE Latin letters. If printed in English, copy the printed English holder name exactly. If only Arabic appears, transliterate arabic_name accurately into UPPERCASE Latin letters. Never return sponsor, profession, city, or card header text.',
+      type: 'string',
+      description: 'Holder full name transcribed verbatim as printed (English if bilingual, else exact script printed); empty string if not visible.',
+    },
+    original_script_name: {
+      type: 'string',
+      description: 'Optional original non-English script holder name if printed alongside English; otherwise empty string.',
     },
     passport_number: {
-      type: ['string', 'null'],
-      description: 'Passport number (رقم الجواز) in ASCII alphanumeric without spaces or dashes if visible, else null.',
+      type: 'string',
+      description: 'Printed passport number transcribed verbatim as printed; empty string if not visible.',
     },
     iqama_number: {
-      type: ['string', 'null'],
-      description: 'Saudi Iqama / Resident ID number (رقم الإقامة / هوية مقيم, typically 10 digits starting with 2) in ASCII digits without spaces or dashes if visible, else null.',
+      type: 'string',
+      description: 'Printed Iqama / Resident ID number transcribed verbatim as printed; empty string if not visible.',
     },
     national_id_number: {
-      type: ['string', 'null'],
-      description: 'National ID / Saudi National ID (رقم الهوية / السجل المدني, typically 10 digits starting with 1) / CNIC / Aadhaar / Emirates ID in ASCII digits without spaces or dashes if visible, else null.',
+      type: 'string',
+      description: 'Printed National ID / CNIC / Emirates ID number transcribed verbatim as printed; empty string if not visible.',
     },
     visa_number: {
-      type: ['string', 'null'],
-      description: 'Visa number (رقم التأشيرة) in ASCII alphanumeric without spaces or dashes if visible, else null.',
+      type: 'string',
+      description: 'Printed visa number transcribed verbatim as printed; empty string if not visible.',
     },
-    arabic_nationality: {
-      type: ['string', 'null'],
-      description:
-        'Exact Arabic nationality/country word next to الجنسية / البلد if Arabic appears (NEVER place of issue مكان الإصدار, religion الديانة, or Saudi header المملكة العربية السعودية unless holder is Saudi), else null.',
+    mrz_line1: {
+      type: 'string',
+      description: 'First line of passport/ID MRZ verbatim if visible, else empty string.',
+    },
+    mrz_line2: {
+      type: 'string',
+      description: 'Second line of passport/ID MRZ verbatim if visible, else empty string.',
+    },
+    mrz_document_number: {
+      type: 'string',
+      description: 'Document number read from the MRZ lines if present, else empty string.',
     },
     nationality: {
-      type: ['string', 'null'],
-      description:
-        'Holder nationality normalized as an UPPERCASE English demonym (e.g., PAKISTANI, INDIAN, SAUDI, SUDANESE, BANGLADESHI, FILIPINO, EGYPTIAN, YEMENI, NEPALI, SYRIAN, JORDANIAN). Translate arabic_nationality accurately; return null if uncertain.',
+      type: 'string',
+      description: 'Nationality / country text transcribed verbatim as printed (English if bilingual, else exact script printed); empty string if not visible.',
+    },
+    original_script_nationality: {
+      type: 'string',
+      description: 'Optional original non-English script nationality if printed alongside English; otherwise empty string.',
     },
     confidence: {
-      type: ['number', 'null'],
+      type: 'number',
       description: 'Extraction confidence between 0 and 1.',
     },
   },
   required: [
-    'arabic_name',
     'name',
+    'original_script_name',
     'passport_number',
     'iqama_number',
     'national_id_number',
     'visa_number',
-    'arabic_nationality',
+    'mrz_line1',
+    'mrz_line2',
+    'mrz_document_number',
     'nationality',
+    'original_script_nationality',
   ],
 } as const;
 
@@ -125,62 +121,28 @@ const EXTRACTION_RESPONSE_JSON_SCHEMA = {
   properties: {
     documents: {
       type: 'array',
-      description:
-        'List of extracted identity records. One object per person/document found in the file, table, spreadsheet, or PDF pages.',
+      description: 'Extracted identity records from this single document, image, page, or table.',
       items: EXTRACTION_DOC_ITEM_SCHEMA,
     },
   },
   required: ['documents'],
 } as const;
 
-const BATCH_EXTRACTION_RESPONSE_JSON_SCHEMA = {
-  type: 'object',
-  properties: {
-    batch_items: {
-      type: 'array',
-      description:
-        'One object per FILE_INDEX (0 to N-1), preserving each file index and containing only records from that file.',
-      items: {
-        type: 'object',
-        properties: {
-          file_index: {
-            type: 'integer',
-            description: '0-based FILE_INDEX matching the input marker.',
-          },
-          documents: {
-            type: 'array',
-            description: 'Extracted identity records belonging to this FILE_INDEX only.',
-            items: EXTRACTION_DOC_ITEM_SCHEMA,
-          },
-        },
-        required: ['file_index', 'documents'],
-      },
-    },
-  },
-  required: ['batch_items'],
-} as const;
-
-const SHARED_EXTRACTION_RULES = [
-  '1. TABLES, SPREADSHEETS, PDFS & LISTS: If the input is a Word document, PDF, spreadsheet, CSV, or table containing multiple rows or people, extract EVERY person/row as a separate object (skip header/title/footer rows). In Arabic RTL tables and cards, labels sit to the right of or above their values. If a multi-page PDF contains multiple people or identity documents across pages, return one separate object per person/document with its 1-based `page_number`.',
-  '2. HOLDER NAME (`arabic_name` & `name`): Extract ONLY the person/holder name (labeled `Name`, `Full Name`, `الاسم`, `الإسم`, `الاسم الكامل`, `اسم المقيم`, `اسم العامل`, `اسم الموظف`, `اسم المسافر`, `اسم حامل الجواز`). NEVER pick sponsor/employer (`الكفيل`, `صاحب العمل`, `المؤسسة`, `الشركة`, `Sponsor`, `Employer`), profession (`المهنة`), religion (`الديانة`), city/place of issue (`مكان الإصدار`, `مكان الميلاد`), or document titles (`المملكة العربية السعودية`, `وزارة الداخلية`, `هوية مقيم`, `الهوية الوطنية`). Copy any Arabic holder name into `arabic_name`. For `name`, if English is printed for the holder, strictly use that English name in UPPERCASE; if ONLY Arabic appears, transliterate the full Arabic holder name accurately into UPPERCASE Latin letters (e.g., `محمد علي خان` -> `MUHAMMAD ALI KHAN`, `عبد الله` -> `ABDULLAH`). Never leave `name` null when a readable Arabic name is present.',
-  '3. ID NUMBERS: Extract every visible ID into its matching field (`passport_number`, `iqama_number`, `national_id_number`, `visa_number`) using Western ASCII digits `0-9` (convert any Eastern Arabic numerals `٠١٢٣٤٥٦٧٨٩` to `0-9`) with all spaces and dashes removed. Match labels accurately: `Passport` / `رقم الجواز` -> `passport_number`; `Iqama` / `رقم الإقامة` / `هوية مقيم` (10 digits starting with `2`) -> `iqama_number`; `National ID` / `CNIC` / `Emirates ID` / `رقم الهوية` / `السجل المدني` / `الهوية الوطنية` (Saudi IDs start with `1`) -> `national_id_number`; `Visa` / `رقم التأشيرة` -> `visa_number`. Do not confuse birth/expiry dates with ID numbers. Never invent digits — return null if unreadable.',
-  '4. NATIONALITY (`arabic_nationality` & `nationality`): Look specifically at the `Nationality` / `الجنسية` / `جنسية` / `البلد` field. Copy any Arabic nationality/country word into `arabic_nationality`. Normalize `nationality` as an UPPERCASE English demonym (e.g., `PAKISTANI`, `INDIAN`, `SAUDI`, `SUDANESE`, `BANGLADESHI`, `FILIPINO`, `EGYPTIAN`, `YEMENI`, `NEPALI`, `SRI LANKAN`, `SYRIAN`, `JORDANIAN`, `ETHIOPIAN`, `INDONESIAN`). Translate Arabic nationalities accurately (e.g., `باكستاني`/`باكستان` -> `PAKISTANI`, `هندي`/`الهند` -> `INDIAN`, `سوداني`/`السودان` -> `SUDANESE`, `بنغلاديشي` -> `BANGLADESHI`, `مصري` -> `EGYPTIAN`, `يمني` -> `YEMENI`, `نيبالي` -> `NEPALI`, `فلبيني` -> `FILIPINO`). CRITICAL FOR SAUDI CARDS: `المملكة العربية السعودية` / `Kingdom of Saudi Arabia` at the top is the issuing country, NOT the holder nationality; never return `SAUDI` from the header, city (`الرياض`/`جدة`/`الدمام`), or religion (`مسلم`) unless `الجنسية` says `سعودي`/`السعودية` or the document is explicitly a Saudi National ID (`الهوية الوطنية` with `1xxxxxxxxx` ID and no foreign nationality).',
-  '5. EMPTY / UNREADABLE: If a file has no readable identity details, return one empty record: `{"arabic_name": null, "name": null, "passport_number": null, "iqama_number": null, "national_id_number": null, "visa_number": null, "arabic_nationality": null, "nationality": null}`.',
+const EXTRACTION_RULES = [
+  '1. VERBATIM TRANSCRIPTION: For Name, Document Number, and Nationality, transcribe EXACTLY what is printed on the document, character for character, in the same language and script it appears in. Do NOT translate, expand, abbreviate, normalize, correct spelling, change case style, or convert between a country name and its nationality adjective.',
+  '2. EXACT EXAMPLES FOR NATIONALITY / COUNTRY: If the document prints "PAKISTAN", return "PAKISTAN"; if it prints "Pakistani", return "Pakistani"; if it prints "USA", return "USA"; if it prints "UNITED STATES OF AMERICA", return "UNITED STATES OF AMERICA"; if it prints "Bangladesh", return "Bangladesh"; if it prints "Bangladeshi", return "Bangladeshi".',
+  '3. BILINGUAL FIELDS: If a field is printed in both English and another script (such as Arabic), return the English text character-for-character as printed in the main field, and put the other-script text in the corresponding original-script field. If only a non-English script appears, return that script text verbatim in the main field.',
+  '4. HOLDER NAME vs NOISE: Extract ONLY the person/holder name (Name, Full Name, الاسم, الإسم, اسم المقيم, اسم العامل). Never pick sponsor/employer (الكفيل, صاحب العمل, Sponsor, Employer), profession (المهنة), religion (الديانة), city (الرياض, جدة, الدمام), or document headers (المملكة العربية السعودية, Kingdom of Saudi Arabia, وزارة الداخلية).',
+  '5. ID NUMBERS & PASSPORT MRZ CROSS-CHECK: Place each visible printed ID number in its matching field (Passport -> passport_number; Iqama/Resident ID -> iqama_number; National ID/CNIC/Emirates ID -> national_id_number; Visa -> visa_number) verbatim as printed, never confusing dates with ID numbers. For passports, also read the MRZ lines and MRZ document number if visible as a separate cross-check; never overwrite or alter the printed document number with MRZ data.',
+  '6. SAUDI CARDS NATIONALITY: Look only at the actual Nationality / الجنسية / البلد field. Never copy the issuing header (Kingdom of Saudi Arabia / المملكة العربية السعودية), city, or religion into nationality.',
+  '7. MISSING FIELDS: If a field is not visible or unreadable on the document, return an empty string "" — never guess or invent values.',
+  '8. TABLES & SPREADSHEETS: If the input is a spreadsheet, CSV, or Word table with multiple rows of people, return one entry per person row (skipping header/title rows).',
 ];
 
 const EXTRACTION_PROMPT = [
   'You are an accurate travel and identity document OCR extractor.',
-  'Inspect the entire uploaded image, PDF (every page), Word/spreadsheet table, or document text and extract each identity record as one item in `documents`.',
-  'Strict rules:',
-  ...SHARED_EXTRACTION_RULES,
-].join('\n');
-
-const BATCH_EXTRACTION_PROMPT = [
-  'You are an accurate travel and identity document OCR extractor.',
-  'You will receive multiple independent files labeled `FILE_INDEX 0`, `FILE_INDEX 1`, etc.',
-  'Return `batch_items` containing one object for EVERY `FILE_INDEX` from `0` to `N-1`. Extract all identity records found inside that specific file into its `documents` array. Never mix people or IDs across different files.',
-  'Strict rules:',
-  ...SHARED_EXTRACTION_RULES,
+  'Inspect this single uploaded image, document page, or text table and extract the identity fields according to these strict rules:',
+  ...EXTRACTION_RULES,
 ].join('\n');
 
 function sleep(ms: number): Promise<void> {
@@ -258,42 +220,6 @@ function parseGeminiDocumentsJson(rawText: string): RawGeminiExtractedDoc[] | nu
       return parsed.documents as RawGeminiExtractedDoc[];
     }
     return null;
-  } catch {
-    return null;
-  }
-}
-
-function parseGeminiBatchJson(
-  rawText: string,
-  expectedCount: number
-): Map<number, RawGeminiExtractedDoc[]> | null {
-  const cleaned = stripMarkdownFences(rawText);
-  if (!cleaned) return null;
-
-  try {
-    const parsed = JSON.parse(cleaned) as {
-      batch_items?: Array<{ file_index?: unknown; documents?: unknown }>;
-    };
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.batch_items)) {
-      return null;
-    }
-
-    const byIndex = new Map<number, RawGeminiExtractedDoc[]>();
-    for (const item of parsed.batch_items) {
-      if (!item || typeof item !== 'object') continue;
-      const idx = typeof item.file_index === 'number' ? Math.trunc(item.file_index) : -1;
-      if (idx < 0 || idx >= expectedCount) continue;
-      const docs = Array.isArray(item.documents) ? (item.documents as RawGeminiExtractedDoc[]) : [];
-      const existing = byIndex.get(idx);
-      byIndex.set(idx, existing ? [...existing, ...docs] : docs);
-    }
-
-    for (let i = 0; i < expectedCount; i++) {
-      if (!byIndex.has(i)) {
-        return null;
-      }
-    }
-    return byIndex;
   } catch {
     return null;
   }
@@ -522,12 +448,12 @@ function normalizeDocumentsOrEmpty(rawDocs: RawGeminiExtractedDoc[]): Normalized
     ? rawDocs.map((d) => normalizeExtractedDocument(d))
     : [
         normalizeExtractedDocument({
-          name: null,
-          passport_number: null,
-          iqama_number: null,
-          national_id_number: null,
-          visa_number: null,
-          nationality: null,
+          name: '',
+          passport_number: '',
+          iqama_number: '',
+          national_id_number: '',
+          visa_number: '',
+          nationality: '',
         }),
       ];
 }
@@ -869,81 +795,4 @@ export async function extractDocumentWithGemini(params: {
       )
     );
   }
-}
-
-/**
- * Extracts up to `maxBatchItems` inline files in a single Gemini generateContent call,
- * preserving strict `file_index` isolation across items while cutting multi-image latency.
- */
-export async function extractBatchWithGemini(params: {
-  env: Env;
-  items: BatchExtractionItemInput[];
-  requestedModel?: string | null;
-  allowFallback?: boolean;
-  excludeModels?: string[];
-  fetchImpl?: typeof fetch;
-  sleepImpl?: (ms: number) => Promise<void>;
-}): Promise<BatchExtractionOutcome> {
-  const {
-    env,
-    items,
-    requestedModel,
-    allowFallback = false,
-    excludeModels = [],
-    fetchImpl = fetch,
-    sleepImpl = sleep,
-  } = params;
-
-  if (items.length === 0) {
-    throw new GeminiExtractionError('At least one file is required for batch extraction.', 400);
-  }
-  if (items.length > GEMINI_MODEL_CONFIG.maxBatchItems) {
-    throw new GeminiExtractionError(
-      `Batch size ${items.length} exceeds limit of ${GEMINI_MODEL_CONFIG.maxBatchItems}.`,
-      400
-    );
-  }
-
-  const staticParts: Array<Record<string, unknown>> = [{ text: BATCH_EXTRACTION_PROMPT }];
-  for (let idx = 0; idx < items.length; idx++) {
-    const item = items[idx];
-    staticParts.push({
-      text: `--- FILE_INDEX ${idx}: ${item.displayName} (${item.mimeType}) ---`,
-    });
-    const bytes = await item.loadBytes();
-    if (item.mimeType === 'text/plain') {
-      staticParts.push({ text: decodeTextBytesSmart(bytes) });
-    } else {
-      staticParts.push({
-        inlineData: {
-          mimeType: item.mimeType,
-          data: encodeUint8ToBase64(bytes),
-        },
-      });
-    }
-  }
-
-  const outcome = await runGeminiStructuredGeneration<Map<number, RawGeminiExtractedDoc[]>>({
-    env,
-    requestedModel,
-    allowFallback,
-    excludeModels,
-    fetchImpl,
-    sleepImpl,
-    responseJsonSchema: BATCH_EXTRACTION_RESPONSE_JSON_SCHEMA,
-    buildParts: async () => staticParts,
-    parseTextResponse: (raw) => parseGeminiBatchJson(raw, items.length),
-  });
-
-  return {
-    modelUsed: outcome.modelUsed,
-    keyHashUsed: outcome.keyHashUsed,
-    tokenUsage: outcome.tokenUsage,
-    durationMs: outcome.durationMs,
-    attempts: outcome.attempts,
-    items: items.map((item, idx) => ({
-      fileId: item.fileId,
-      documents: normalizeDocumentsOrEmpty(outcome.parsed.get(idx) ?? []),
-    })),
-  };
 }

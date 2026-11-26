@@ -21,12 +21,12 @@ export const GEMINI_MODEL_CONFIG = {
   baseBackoffMs: 600,
   keyCooldownMs: 60_000,
   maxApiKeys: 20,
-  temperature: 0.1,
+  temperature: 0,
   defaultMaxPdfMb: 50,
-  defaultConcurrency: 5,
+  defaultConcurrency: 8,
   defaultInlineThresholdMb: 4,
   defaultDailyTokenBudget: 1_000_000,
-  maxBatchItems: 4,
+  maxBatchItems: 1,
   maxBatchInlineBytes: Math.floor(3.5 * 1024 * 1024),
   models: [
     {
