@@ -1,0 +1,15 @@
+# Captain Kashaf Center - Search Engine Crawling Rules
+#
+# Note on HashRouter (#/admin, #/admin/reset):
+# URL fragments (#...) are never sent to servers by crawlers and cannot be
+# reliably matched by robots.txt rules. Admin pages must not be indexed and are
+# marked with <meta name="robots" content="noindex, nofollow"> in the app.
+
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /admin/
+Disallow: /captain-kashaf-center/admin
+Disallow: /captain-kashaf-center/admin/
+Disallow: /api/
+Disallow: /captain-kashaf-center/api/

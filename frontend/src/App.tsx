@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react';
-import { HashRouter, Route, Routes } from 'react-router-dom';
+import { lazy, Suspense, useEffect } from 'react';
+import { HashRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { InstallBanner } from './components/InstallBanner';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
@@ -14,9 +14,33 @@ const AdminResetPage = lazy(() =>
   import('./pages/AdminResetPage').then((m) => ({ default: m.AdminResetPage }))
 );
 
+/** Sets `<meta name="robots" content="noindex, nofollow">` on admin hash routes. */
+function RouteMetaManager() {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+
+    if (isAdminRoute) {
+      if (!meta) {
+        meta = document.createElement('meta');
+        meta.name = 'robots';
+        document.head.appendChild(meta);
+      }
+      meta.content = 'noindex, nofollow';
+    } else if (meta) {
+      meta.remove();
+    }
+  }, [pathname]);
+
+  return null;
+}
+
 export function App() {
   return (
     <HashRouter>
+      <RouteMetaManager />
       <div className="min-h-screen flex flex-col">
         <InstallBanner />
         <Header />

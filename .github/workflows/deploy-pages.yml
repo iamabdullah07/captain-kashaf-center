@@ -33,11 +33,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check Turnstile build variable
+        shell: bash
+        env:
+          SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || secrets.VITE_TURNSTILE_SITE_KEY }}
+        run: |
+          if [ -z "$SITE_KEY" ]; then
+            echo "::warning::VITE_TURNSTILE_SITE_KEY is not set in GitHub Actions Variables or Secrets. Turnstile widget will not render in production."
+          fi
+
       - name: Build frontend
         env:
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
-          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://captain-kashaf-center.worker-hub.workers.dev' }}
-          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || secrets.VITE_API_URL || 'https://captain-kashaf-center.worker-hub.workers.dev' }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || secrets.VITE_TURNSTILE_SITE_KEY }}
         run: npm --workspace=frontend run build
 
       - name: Upload artifact
