@@ -33,7 +33,7 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const MIN_PASSWORD_LENGTH = 14;
-const REQUIRED_CSRF_HEADER = 'CaptainAzharAdmin';
+const REQUIRED_CSRF_HEADER = 'CaptainKashafAdmin';
 
 export function parseAllowedOrigins(env: Env, requestUrl: string): string[] {
   const configured = (env.ALLOWED_ORIGINS ?? '')
@@ -399,7 +399,7 @@ export function createAdminRoutes() {
 
         const baseFrontend = (c.env.FRONTEND_URL ?? new URL(c.req.url).origin).replace(/\/+$/, '');
         const resetUrl = `${baseFrontend}/#/admin/reset?token=${encodeURIComponent(rawToken)}`;
-        const emailContent = buildPasswordResetEmail(resetUrl, c.env.APP_NAME ?? 'Captain Azhar Center');
+        const emailContent = buildPasswordResetEmail(resetUrl, c.env.APP_NAME ?? 'Captain Kashaf Center');
         await sendEmail(c.env, { to: ownerEmail, ...emailContent });
       }
     }

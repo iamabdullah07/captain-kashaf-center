@@ -82,7 +82,7 @@ export function QRPreview({
     if (!assets || !record) return;
     const blob = new Blob([assets.svgString], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    triggerDownload(url, `captain-azhar-qr-${record.id}-${assets.sizePx}px.svg`);
+    triggerDownload(url, `captain-kashaf-qr-${record.id}-${assets.sizePx}px.svg`);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
@@ -230,7 +230,7 @@ export function QRPreview({
                 onClick={() =>
                   triggerDownload(
                     assets.pngDataUrl,
-                    `captain-azhar-qr-${record.id}-${assets.sizePx}px.png`
+                    `captain-kashaf-qr-${record.id}-${assets.sizePx}px.png`
                   )
                 }
                 title={`Download PNG (${assets.sizePx} × ${assets.sizePx} px)`}
@@ -253,7 +253,7 @@ export function QRPreview({
                 onClick={() =>
                   triggerDownload(
                     assets.jpgDataUrl,
-                    `captain-azhar-qr-${record.id}-${assets.sizePx}px.jpg`
+                    `captain-kashaf-qr-${record.id}-${assets.sizePx}px.jpg`
                   )
                 }
                 title={`Download JPG (${assets.sizePx} × ${assets.sizePx} px)`}
@@ -264,7 +264,7 @@ export function QRPreview({
               </button>
               <button
                 type="button"
-                onClick={() => downloadQrAsPdf(assets, `captain-azhar-qr-${record.id}`)}
+                onClick={() => downloadQrAsPdf(assets, `captain-kashaf-qr-${record.id}`)}
                 title="Download Print PDF"
                 className="py-2.5 px-2 rounded-xl border border-slate-200 hover:border-[#0A1832] bg-white text-xs font-bold text-[#0A1832] flex items-center justify-center gap-1 transition cursor-pointer"
               >
@@ -296,7 +296,7 @@ export function QRPreview({
                   onClick={() =>
                     triggerDownload(
                       assets.transparentPngDataUrl,
-                      `captain-azhar-qr-transparent-${record.id}-${assets.sizePx}px.png`
+                      `captain-kashaf-qr-transparent-${record.id}-${assets.sizePx}px.png`
                     )
                   }
                   className="flex-1 py-2.5 px-3 rounded-xl border border-[#0A1832]/30 hover:border-[#0A1832] bg-white text-xs font-bold text-[#0A1832] flex items-center justify-center gap-1.5 transition cursor-pointer"

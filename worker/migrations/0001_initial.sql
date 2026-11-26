@@ -1,4 +1,4 @@
--- Captain Azhar Center — D1 Initial Schema
+-- Captain Kashaf Center — D1 Initial Schema
 
 -- 1. Uploaded files and shortened links
 CREATE TABLE IF NOT EXISTS links_files (

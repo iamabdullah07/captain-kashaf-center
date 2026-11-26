@@ -45,7 +45,7 @@ export function ReportPage() {
           <div>
             <h1 className="text-xl font-extrabold text-[#0A1832]">Report Abuse or Unsafe Link</h1>
             <p className="text-xs text-slate-500">
-              Help keep Captain Azhar Center safe by flagging suspicious QR links.
+              Help keep Captain Kashaf Center safe by flagging suspicious QR links.
             </p>
           </div>
         </div>

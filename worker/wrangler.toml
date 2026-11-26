@@ -22,10 +22,10 @@ crons = ["0 2 * * *"]
 [vars]
 # Comma-separated allowed origins (matches git user.name iamabdullah07; update if repo/user differs)
 ALLOWED_ORIGINS = "https://iamabdullah07.github.io"
-FRONTEND_URL = "https://iamabdullah07.github.io/captain-azhar-center"
+FRONTEND_URL = "https://iamabdullah07.github.io/captain-kashaf-center"
 EMAIL_PROVIDER = "resend"
-EMAIL_FROM = "Captain Azhar Center <onboarding@resend.dev>"
-APP_NAME = "Captain Azhar Center"
+EMAIL_FROM = "Captain Kashaf Center <onboarding@resend.dev>"
+APP_NAME = "Captain Kashaf Center"
 SAME_ORIGIN_COOKIES = "false"
 UPLOAD_RATE_LIMIT_MAX = "10"
 UPLOAD_RATE_LIMIT_WINDOW_SECONDS = "120"

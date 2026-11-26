@@ -274,7 +274,7 @@ export function createPublicRoutes() {
   app.get('/', (c) => {
     return c.json({
       ok: true,
-      service: c.env.APP_NAME ?? 'Captain Azhar Center',
+      service: c.env.APP_NAME ?? 'Captain Kashaf Center',
       health: '/api/health',
     });
   });
@@ -282,7 +282,7 @@ export function createPublicRoutes() {
   app.get('/api/health', (c) => {
     return c.json({
       ok: true,
-      service: c.env.APP_NAME ?? 'Captain Azhar Center',
+      service: c.env.APP_NAME ?? 'Captain Kashaf Center',
       wordToPdfEnabled: Boolean((c.env.WORD_CONVERTER_URL ?? '').trim()),
     });
   });
@@ -1107,7 +1107,7 @@ export function createPublicRoutes() {
       .bind(id)
       .first<LinkFileRow>();
 
-    const appName = c.env.APP_NAME ?? 'Captain Azhar Center';
+    const appName = c.env.APP_NAME ?? 'Captain Kashaf Center';
     const homeUrl = c.env.FRONTEND_URL ?? '/';
 
     if (!row) {

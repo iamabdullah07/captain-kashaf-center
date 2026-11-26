@@ -5,8 +5,8 @@ export function Footer() {
     <footer className="border-t border-slate-200/80 bg-white/70 mt-16">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
         <div className="flex items-center gap-2.5">
-          <img src="./logo.png" alt="Captain Azhar Center" className="h-6 w-auto" />
-          <span className="font-bold text-[#0A1832] text-sm">Captain Azhar Center</span>
+          <img src="./logo.png" alt="Captain Kashaf Center" className="h-6 w-auto" />
+          <span className="font-bold text-[#0A1832] text-sm">Captain Kashaf Center</span>
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-4">
@@ -18,7 +18,7 @@ export function Footer() {
             Report Abuse
           </Link>
           <span className="text-slate-300">|</span>
-          <span>&copy; {new Date().getFullYear()} Captain Azhar Center</span>
+          <span>&copy; {new Date().getFullYear()} Captain Kashaf Center</span>
         </div>
       </div>
     </footer>

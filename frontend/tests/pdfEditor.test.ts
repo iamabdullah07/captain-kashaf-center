@@ -360,7 +360,7 @@ describe('PDF Editor Geometry, Coordinates, Security & Deduplication', () => {
   });
 
   it('verifies generated QR PNG embedded into PDF decodes back to the original short URL', async () => {
-    const originalShortUrl = 'https://captain-azhar-center.kashaf-hub.workers.dev/f/OrigUrl99';
+    const originalShortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/OrigUrl99';
     const qr = makeSampleQrPng(originalShortUrl);
     const decoded = jsQR(qr.rgba, qr.width, qr.height, { inversionAttempts: 'dontInvert' });
     expect(decoded?.data).toBe(originalShortUrl);
@@ -383,7 +383,7 @@ describe('PDF Editor Geometry, Coordinates, Security & Deduplication', () => {
   });
 
   it('keeps original PDF bytes clean (no QR) when embedding QR and when regenerating a new version', async () => {
-    const originalShortUrl = 'https://captain-azhar-center.kashaf-hub.workers.dev/f/OrigDoc01';
+    const originalShortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/OrigDoc01';
     const qr = makeSampleQrPng(originalShortUrl);
     const decoded = jsQR(qr.rgba, qr.width, qr.height, { inversionAttempts: 'dontInvert' });
     expect(decoded?.data).toBe(originalShortUrl);

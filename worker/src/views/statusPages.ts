@@ -15,7 +15,7 @@ export function renderStatusHtml(params: {
   homeUrl?: string;
   badgeText?: string;
 }): string {
-  const appName = escapeHtml(params.appName ?? 'Captain Azhar Center');
+  const appName = escapeHtml(params.appName ?? 'Captain Kashaf Center');
   const title = escapeHtml(params.title);
   const heading = escapeHtml(params.heading);
   const message = escapeHtml(params.message);

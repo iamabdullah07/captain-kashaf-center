@@ -134,7 +134,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
       const record: CreatedQrRecord = {
         id,
         type: 'document',
-        shortUrl: `https://captain-azhar-center.kashaf-hub.workers.dev/f/${id}`,
+        shortUrl: `https://captain-kashaf-center.worker-hub.workers.dev/f/${id}`,
         deleteToken: 'del-token-orig',
         originalName: file.name,
         sizeBytes: file.size,
@@ -172,8 +172,8 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
 
     // The QR inside the downloaded PDF must decode with jsQR to the originalId short link
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
-    expect(decodedInPdf).toBe('https://captain-azhar-center.kashaf-hub.workers.dev/f/A7k2Orig');
-    expect(generated.shortUrl).toBe('https://captain-azhar-center.kashaf-hub.workers.dev/f/A7k2Orig');
+    expect(decodedInPdf).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/A7k2Orig');
+    expect(generated.shortUrl).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/A7k2Orig');
     expect(generated.outputFilename).toBe('report-with-qr.pdf');
 
     // The file stored at the original short link must have exact same bytes as uploaded file (0 QR images)
@@ -220,7 +220,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
         const record: CreatedQrRecord = {
           id,
           type: 'document',
-          shortUrl: `https://captain-azhar-center.kashaf-hub.workers.dev/f/${id}`,
+          shortUrl: `https://captain-kashaf-center.worker-hub.workers.dev/f/${id}`,
           deleteToken: 'del-token-conv',
           originalName: file.name,
           sizeBytes: file.size,
@@ -269,7 +269,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
 
     // Embedded QR points directly to the stored converted PDF short link
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
-    expect(decodedInPdf).toBe('https://captain-azhar-center.kashaf-hub.workers.dev/f/ConvPdf9');
+    expect(decodedInPdf).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/ConvPdf9');
     expect(await countPdfImages(generated.outputPdfBytes)).toBe(1);
   });
 });

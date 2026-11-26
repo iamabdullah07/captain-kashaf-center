@@ -39,7 +39,7 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
   });
 
   it('produces pixel-exact normal QR buffers that decode cleanly with jsQR at 200px and 500px', () => {
-    const shortUrl = 'https://captain-azhar-center.kashaf-hub.workers.dev/f/AbC123xYz';
+    const shortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/AbC123xYz';
     const matrix = buildMatrixGrid(shortUrl, 'M');
 
     for (const targetPx of [200, 500]) {
@@ -61,7 +61,7 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
   });
 
   it('generates zero-margin transparent QR buffer that decodes cleanly with jsQR on a light background', () => {
-    const shortUrl = 'https://captain-azhar-center.kashaf-hub.workers.dev/f/AbC123xYz';
+    const shortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/AbC123xYz';
     const matrix = buildMatrixGrid(shortUrl, 'M');
 
     const transBuf = buildQrPixelBuffer({

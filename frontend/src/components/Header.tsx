@@ -8,12 +8,12 @@ export function Header() {
         <Link to="/" className="flex items-center gap-3 group">
           <img
             src="./logo.png"
-            alt="Captain Azhar Center Logo"
+            alt="Captain Kashaf Center Logo"
             className="h-9 w-auto object-contain transition-transform group-hover:scale-105"
           />
           <div className="leading-tight">
             <div className="text-base sm:text-lg font-extrabold tracking-tight text-[#0A1832]">
-              Captain Azhar Center
+              Captain Kashaf Center
             </div>
             <div className="text-[11px] font-bold tracking-wide text-[#D9A441]">
               QR Code Service

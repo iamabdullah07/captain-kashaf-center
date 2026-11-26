@@ -1,6 +1,6 @@
 {
-  "name": "Captain Azhar Center — QR Code Service",
-  "short_name": "Captain Azhar QR",
+  "name": "Captain Kashaf Center — QR Code Service",
+  "short_name": "Captain Kashaf Center",
   "description": "Turn any link, image, document, or video into a scannable QR code.",
   "start_url": "./",
   "scope": "./",

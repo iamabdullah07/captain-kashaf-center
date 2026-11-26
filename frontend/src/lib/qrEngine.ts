@@ -442,7 +442,7 @@ export async function downloadQrAsPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor('#0A1832');
-  doc.text('Captain Azhar Center — QR Code Service', pageWidth / 2, 24, { align: 'center' });
+  doc.text('Captain Kashaf Center — QR Code Service', pageWidth / 2, 24, { align: 'center' });
 
   doc.setFillColor(assets.bgColor);
   doc.rect(startX, startY, qrBlockMm, qrBlockMm, 'F');

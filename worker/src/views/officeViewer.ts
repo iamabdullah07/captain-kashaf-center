@@ -10,7 +10,7 @@ export function renderOfficeViewerHtml(params: {
   nonce: string;
   appName?: string;
 }): string {
-  const appName = escapeHtml(params.appName ?? 'Captain Azhar Center');
+  const appName = escapeHtml(params.appName ?? 'Captain Kashaf Center');
   const filename = escapeHtml(params.filename);
   const extUpper = escapeHtml(params.extension.toUpperCase());
   const downloadUrl = escapeHtml(params.downloadUrl);

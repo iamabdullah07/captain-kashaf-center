@@ -19,13 +19,13 @@ export async function sendEmail(env: Env, message: EmailMessage, fetchImpl: type
   }
 
   const provider = (env.EMAIL_PROVIDER ?? 'resend').toLowerCase();
-  const from = env.EMAIL_FROM ?? 'Captain Azhar Center <onboarding@resend.dev>';
+  const from = env.EMAIL_FROM ?? 'Captain Kashaf Center <onboarding@resend.dev>';
 
   try {
     if (provider === 'brevo') {
       // Parse "Name <email@domain>" if provided
       const match = from.match(/^(.*)<([^>]+)>$/);
-      const senderName = match ? match[1].trim() : 'Captain Azhar Center';
+      const senderName = match ? match[1].trim() : 'Captain Kashaf Center';
       const senderEmail = match ? match[2].trim() : from.trim();
 
       const res = await fetchImpl('https://api.brevo.com/v3/smtp/email', {
@@ -68,7 +68,7 @@ export async function sendEmail(env: Env, message: EmailMessage, fetchImpl: type
   }
 }
 
-export function buildPasswordResetEmail(resetUrl: string, appName = 'Captain Azhar Center'): {
+export function buildPasswordResetEmail(resetUrl: string, appName = 'Captain Kashaf Center'): {
   subject: string;
   html: string;
   text: string;
@@ -95,7 +95,7 @@ export function buildStorageAlertEmail(params: {
   triggerPct: number;
   appName?: string;
 }): { subject: string; html: string; text: string } {
-  const appName = params.appName ?? 'Captain Azhar Center';
+  const appName = params.appName ?? 'Captain Kashaf Center';
   const usedGb = (params.usedBytes / (1024 ** 3)).toFixed(2);
   const limitGb = (params.limitBytes / (1024 ** 3)).toFixed(1);
   const pct = ((params.usedBytes / params.limitBytes) * 100).toFixed(1);

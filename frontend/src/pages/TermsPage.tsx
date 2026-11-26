@@ -19,7 +19,7 @@ export function TermsPage() {
           </div>
           <div>
             <h1 className="text-2xl font-extrabold text-[#0A1832]">Terms &amp; Privacy Notice</h1>
-            <p className="text-xs text-slate-500">Captain Azhar Center — QR Code Service</p>
+            <p className="text-xs text-slate-500">Captain Kashaf Center — QR Code Service</p>
           </div>
         </div>
 

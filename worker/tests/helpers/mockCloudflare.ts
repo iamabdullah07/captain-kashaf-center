@@ -165,7 +165,7 @@ export function createTestEnv(overrides: Partial<Omit<Env, 'FILES'>> = {}): Env 
     SESSION_SECRET: 'test-session-secret-0123456789abcdef0123456789abcdef',
     ALLOWED_ORIGINS: 'https://owner.github.io',
     FRONTEND_URL: 'https://owner.github.io/captain-kashaf-center',
-    APP_NAME: 'Captain Azhar Center',
+    APP_NAME: 'Captain Kashaf Center',
     EMAIL_PROVIDER: 'resend',
     ...overrides,
   };

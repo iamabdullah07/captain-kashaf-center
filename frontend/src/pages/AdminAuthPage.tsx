@@ -144,7 +144,7 @@ export function AdminAuthPage() {
                 ? 'Owner Admin Sign In'
                 : 'One-Time Owner Setup'}
             </h1>
-            <p className="text-xs text-slate-500">Captain Azhar Center — Private Control Panel</p>
+            <p className="text-xs text-slate-500">Captain Kashaf Center — Private Control Panel</p>
           </div>
         </div>
 

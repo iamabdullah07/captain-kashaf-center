@@ -8,7 +8,7 @@ export const API_BASE_URL = (
 ).replace(/\/+$/, '');
 
 export const TURNSTILE_SITE_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
-const CSRF_HEADER_VALUE = 'CaptainAzharAdmin';
+const CSRF_HEADER_VALUE = 'CaptainKashafAdmin';
 
 export interface CreatedQrRecord {
   id: string;

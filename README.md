@@ -1,4 +1,4 @@
-# Captain Azhar Center — QR Code Service
+# Captain Kashaf Center — QR Code Service
 
 A free-tier, privacy-focused QR code generator built with **React + Vite + Tailwind CSS** (GitHub Pages) and **Cloudflare Workers + Hono + R2 + D1**.
 
@@ -71,7 +71,7 @@ A free-tier, privacy-focused QR code generator built with **React + Vite + Tailw
    The Worker URL is `https://captain-kashaf-center.worker-hub.workers.dev`.
 
 ### 2. GitHub Pages Frontend (`frontend/`)
-1. Push this project to a **public** GitHub repository named `captain-azhar-center`.
+1. Push this project to a **public** GitHub repository named `captain-kashaf-center`.
 2. In GitHub: **Settings &rarr; Pages &rarr; Source**, select **GitHub Actions**.
 3. In GitHub: **Settings &rarr; Secrets and variables &rarr; Actions &rarr; Variables**, add:
    - `VITE_API_URL` = `https://captain-kashaf-center.worker-hub.workers.dev`
