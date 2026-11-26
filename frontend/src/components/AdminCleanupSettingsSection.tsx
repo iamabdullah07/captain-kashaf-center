@@ -34,11 +34,23 @@ export function AdminCleanupSettingsSection({
 }: AdminCleanupSettingsSectionProps) {
   const [triggerPct, setTriggerPct] = useState(stats?.triggerPct ?? 80);
   const [targetPct, setTargetPct] = useState(stats?.targetPct ?? 70);
-  const [retentionImageDays, setRetentionImageDays] = useState<string>('');
-  const [retentionDocumentDays, setRetentionDocumentDays] = useState<string>('');
-  const [retentionVideoDays, setRetentionVideoDays] = useState<string>('');
-  const [retentionLinkDays, setRetentionLinkDays] = useState<string>('');
-  const [hydrated, setHydrated] = useState(false);
+  const [retentionImageDays, setRetentionImageDays] = useState<string>(
+    stats?.retentionImageDays ? String(stats.retentionImageDays) : ''
+  );
+  const [retentionDocumentDays, setRetentionDocumentDays] = useState<string>(
+    stats?.retentionDocumentDays ? String(stats.retentionDocumentDays) : ''
+  );
+  const [retentionVideoDays, setRetentionVideoDays] = useState<string>(
+    stats?.retentionVideoDays ? String(stats.retentionVideoDays) : ''
+  );
+  const [retentionLinkDays, setRetentionLinkDays] = useState<string>(
+    stats?.retentionLinkDays
+      ? String(stats.retentionLinkDays)
+      : stats?.expireLinksMonths
+      ? String(stats.expireLinksMonths * 30)
+      : ''
+  );
+  const [hydrated, setHydrated] = useState(Boolean(stats));
 
   const [saving, setSaving] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
