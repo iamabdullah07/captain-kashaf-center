@@ -657,3 +657,110 @@ export async function listMaskedKeysForAdmin(env: Env): Promise<{
     totalConfiguredCount: result.filter((k) => k.enabled).length,
   };
 }
+
+export interface GeminiKeyTestResult {
+  found: boolean;
+  valid: boolean;
+  statusCode?: number;
+  latencyMs?: number;
+  message: string;
+}
+
+/**
+ * Resolves a managed or environment Gemini API key by its admin summary ID and probes
+ * Gemini's lightweight model-list endpoint without exposing or logging the plaintext key.
+ */
+export async function testGeminiKeyById(
+  env: Env,
+  id: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<GeminiKeyTestResult> {
+  let plainKey: string | null = null;
+
+  if (id.startsWith('env-')) {
+    const idx = Number.parseInt(id.slice(4), 10) - 1;
+    const envKeys = parseEnvGeminiKeys(env);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= envKeys.length) {
+      return { found: false, valid: false, message: 'Environment key not found.' };
+    }
+    plainKey = envKeys[idx];
+  } else {
+    const row = await env.DB
+      .prepare('SELECT encrypted_key FROM gemini_api_keys WHERE id = ?')
+      .bind(id)
+      .first<{ encrypted_key: string }>();
+    if (!row) {
+      return { found: false, valid: false, message: 'API key not found.' };
+    }
+    const secret = (env.SESSION_SECRET ?? '').trim();
+    if (!secret) {
+      return {
+        found: true,
+        valid: false,
+        message: 'Server SESSION_SECRET is not configured to decrypt this key.',
+      };
+    }
+    try {
+      plainKey = await decryptGeminiApiKey(row.encrypted_key, secret);
+    } catch {
+      return {
+        found: true,
+        valid: false,
+        message: 'Stored key could not be decrypted with the current SESSION_SECRET.',
+      };
+    }
+  }
+
+  const startedAt = Date.now();
+  try {
+    const resp = await fetchImpl(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1',
+      {
+        method: 'GET',
+        headers: { 'x-goog-api-key': plainKey },
+      }
+    );
+    const latencyMs = Date.now() - startedAt;
+    if (resp.ok) {
+      return {
+        found: true,
+        valid: true,
+        statusCode: resp.status,
+        latencyMs,
+        message: `Key is valid and active (${latencyMs} ms).`,
+      };
+    }
+    if (resp.status === 429) {
+      return {
+        found: true,
+        valid: false,
+        statusCode: 429,
+        latencyMs,
+        message: 'Key reached Gemini quota limit (HTTP 429).',
+      };
+    }
+    if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+      return {
+        found: true,
+        valid: false,
+        statusCode: resp.status,
+        latencyMs,
+        message: `Gemini rejected this key (HTTP ${resp.status}).`,
+      };
+    }
+    return {
+      found: true,
+      valid: false,
+      statusCode: resp.status,
+      latencyMs,
+      message: `Unexpected Gemini API status (HTTP ${resp.status}).`,
+    };
+  } catch (err) {
+    return {
+      found: true,
+      valid: false,
+      latencyMs: Date.now() - startedAt,
+      message: err instanceof Error ? `Network error: ${err.message}` : 'Network error testing key.',
+    };
+  }
+}

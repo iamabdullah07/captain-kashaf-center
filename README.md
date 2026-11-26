@@ -78,3 +78,17 @@ A free-tier, privacy-focused QR code generator built with **React + Vite + Tailw
    - `VITE_TURNSTILE_SITE_KEY` = your Cloudflare Turnstile Site Key (when ready to enable Turnstile)
 4. Trigger or push to `main` — `.github/workflows/deploy-pages.yml` builds and publishes `frontend/dist` automatically.
 5. Open `https://iamabdullah07.github.io/captain-kashaf-center/#/admin` once to set your owner password (at least 8 characters). Sign-up permanently locks afterward.
+
+---
+
+## Admin API Endpoints (`/api/admin/*`)
+
+All authenticated admin endpoints require the `HttpOnly` session cookie, matching `ALLOWED_ORIGINS`, and `X-Requested-With: CaptainKashafAdmin` on mutations:
+
+- `GET /api/admin/analytics?range=7d|30d|90d` — Time-series uploads, R2 storage history & breakdown by type, privacy-friendly QR scan counters, abuse reports, login activity, top 10 largest/most-accessed items, and period deltas.
+- `GET /api/admin/files` & `POST /api/admin/files/bulk-delete` — Search, filter by type/status/date range, sort, paginate, and bulk-delete items from R2 and D1.
+- `GET /api/admin/reports` & `PATCH /api/admin/reports/:id` — Filter/paginate reports, update workflow status (`open`, `reviewing`, `resolved`, `dismissed`), save notes, and trigger item block/delete takedowns.
+- `GET /api/admin/logs/cleanup` & `GET /api/admin/logs/logins` — Paginated, searchable cleanup runs and login attempt logs.
+- `GET /api/admin/cleanup/preview` & `PATCH /api/admin/settings` — Dry-run cleanup preview and configurable trigger/target thresholds plus per-type retention days.
+- `POST /api/admin/gemini-keys/:id/test` — Verifies a managed or environment Gemini API key without exposing plaintext keys.
+- `POST /api/admin/change-password`, `GET /api/admin/sessions`, `DELETE /api/admin/sessions/:sessionId`, `POST /api/admin/sessions/revoke-all` — Owner password change and active session management.

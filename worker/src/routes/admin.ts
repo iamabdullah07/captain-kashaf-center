@@ -1,6 +1,15 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import type { AdminUserRow, CleanupLogRow, Env, LinkFileRow, ReportRow } from '../types';
+import type {
+  AdminSessionRow,
+  AdminUserRow,
+  CleanupLogRow,
+  Env,
+  LinkFileRow,
+  ReportRow,
+  ReportStatus,
+} from '../types';
+import { buildAdminAnalytics, recordDailyStorageSnapshot } from '../services/analytics';
 import { GEMINI_MODEL_CONFIG } from '../config/geminiModels';
 import {
   constantTimeEqualStr,
@@ -16,6 +25,7 @@ import { verifyTurnstileToken } from '../services/turnstile';
 import { buildPasswordResetEmail, sendEmail } from '../services/email';
 import {
   getStorageStats,
+  previewStorageCleanup,
   purgeShortLinkCache,
   runStorageCleanup,
   STORAGE_LIMIT_BYTES,
@@ -25,6 +35,7 @@ import {
   getExtractSettings,
   listMaskedKeysForAdmin,
   maskGeminiApiKey,
+  testGeminiKeyById,
   validateGeminiApiKeyFormat,
 } from '../services/geminiKeys';
 
@@ -34,6 +45,58 @@ const RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const MIN_PASSWORD_LENGTH = 8;
 const REQUIRED_CSRF_HEADER = 'CaptainKashafAdmin';
+const VALID_REPORT_STATUSES: ReportStatus[] = ['open', 'reviewing', 'resolved', 'dismissed'];
+const VALID_FILE_SORT_COLUMNS: Record<string, string> = {
+  created_at: 'created_at',
+  size_bytes: 'size_bytes',
+  access_count: 'access_count',
+  type: 'type',
+  status: 'status',
+};
+
+function summarizeSessionLabel(userAgent: string | undefined): string {
+  const ua = (userAgent ?? '').toLowerCase();
+  if (!ua) return 'Admin Browser';
+  const device = /ipad|tablet/.test(ua)
+    ? 'Tablet'
+    : /mobi|android|iphone/.test(ua)
+    ? 'Mobile'
+    : 'Desktop';
+  const browser = ua.includes('edg/')
+    ? 'Edge'
+    : ua.includes('firefox/')
+    ? 'Firefox'
+    : ua.includes('chrome/') && !ua.includes('edg/')
+    ? 'Chrome'
+    : ua.includes('safari/') && !ua.includes('chrome/')
+    ? 'Safari'
+    : 'Browser';
+  return `${browser} · ${device}`;
+}
+
+function parseDateFilter(raw: string | undefined, endOfDay: boolean): number | null | 'invalid' {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (/^\d{10,15}$/.test(trimmed)) {
+    const ms = Number.parseInt(trimmed, 10);
+    return Number.isFinite(ms) ? ms : 'invalid';
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const ms = Date.parse(`${trimmed}${endOfDay ? 'T23:59:59.999Z' : 'T00:00:00.000Z'}`);
+    return Number.isFinite(ms) ? ms : 'invalid';
+  }
+  return 'invalid';
+}
+
+function parseRetentionDays(
+  value: number | null | undefined,
+  fallback: number | null
+): number | null | 'invalid' {
+  if (value === undefined) return fallback;
+  if (value === null) return null;
+  if (!Number.isInteger(value) || value < 1 || value > 3650) return 'invalid';
+  return value;
+}
 
 export function parseAllowedOrigins(env: Env, requestUrl: string): string[] {
   const configured = (env.ALLOWED_ORIGINS ?? '')
@@ -91,9 +154,9 @@ function buildSessionCookieHeader(params: {
   return parts.join('; ');
 }
 
-async function authenticateAdminRequest(
+async function authenticateAdminSession(
   c: Context<{ Bindings: Env }>
-): Promise<AdminUserRow | null> {
+): Promise<{ admin: AdminUserRow; tokenHash: string } | null> {
   const secret = c.env.SESSION_SECRET;
   if (!secret) return null;
 
@@ -106,9 +169,11 @@ async function authenticateAdminRequest(
   const tokenHash = await sha256Hex(token);
   const now = Date.now();
   const session = await c.env.DB
-    .prepare('SELECT token_hash FROM admin_sessions WHERE token_hash = ? AND expires_at > ?')
+    .prepare(
+      'SELECT token_hash, last_seen_at FROM admin_sessions WHERE token_hash = ? AND expires_at > ?'
+    )
     .bind(tokenHash, now)
-    .first<{ token_hash: string }>();
+    .first<{ token_hash: string; last_seen_at: number | null }>();
 
   if (!session) return null;
 
@@ -116,7 +181,24 @@ async function authenticateAdminRequest(
     .prepare('SELECT * FROM admin_user WHERE id = 1')
     .first<AdminUserRow>();
 
-  return admin ?? null;
+  if (!admin) return null;
+
+  if (!session.last_seen_at || now - session.last_seen_at > 5 * 60 * 1000) {
+    await c.env.DB
+      .prepare('UPDATE admin_sessions SET last_seen_at = ? WHERE token_hash = ?')
+      .bind(now, tokenHash)
+      .run()
+      .catch(() => {});
+  }
+
+  return { admin, tokenHash };
+}
+
+async function authenticateAdminRequest(
+  c: Context<{ Bindings: Env }>
+): Promise<AdminUserRow | null> {
+  const auth = await authenticateAdminSession(c);
+  return auth?.admin ?? null;
 }
 
 export function createAdminRoutes() {
@@ -216,9 +298,12 @@ export function createAdminRoutes() {
     }
 
     const { token, tokenHash } = await createSessionToken(c.env.SESSION_SECRET);
+    const label = summarizeSessionLabel(c.req.header('User-Agent'));
     await c.env.DB
-      .prepare('INSERT INTO admin_sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
-      .bind(tokenHash, now, now + SESSION_TTL_MS)
+      .prepare(
+        'INSERT INTO admin_sessions (token_hash, created_at, expires_at, last_seen_at, label) VALUES (?, ?, ?, ?, ?)'
+      )
+      .bind(tokenHash, now, now + SESSION_TTL_MS, now, label)
       .run();
 
     c.header(
@@ -311,9 +396,12 @@ export function createAdminRoutes() {
     await clearRateLimit(c.env.DB, rateKey);
 
     const { token, tokenHash } = await createSessionToken(c.env.SESSION_SECRET);
+    const label = summarizeSessionLabel(c.req.header('User-Agent'));
     await c.env.DB
-      .prepare('INSERT INTO admin_sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
-      .bind(tokenHash, now, now + SESSION_TTL_MS)
+      .prepare(
+        'INSERT INTO admin_sessions (token_hash, created_at, expires_at, last_seen_at, label) VALUES (?, ?, ?, ?, ?)'
+      )
+      .bind(tokenHash, now, now + SESSION_TTL_MS, now, label)
       .run();
 
     c.header(
@@ -525,7 +613,7 @@ export function createAdminRoutes() {
       .first<{ created_at: number }>();
 
     const unresolvedReports = await c.env.DB
-      .prepare('SELECT COUNT(*) AS cnt FROM reports WHERE resolved = 0')
+      .prepare("SELECT COUNT(*) AS cnt FROM reports WHERE status IN ('open', 'reviewing')")
       .first<{ cnt: number }>();
 
     const cleanupLogs = await c.env.DB
@@ -543,6 +631,10 @@ export function createAdminRoutes() {
       triggerPct: stats.trigger_pct,
       targetPct: stats.target_pct,
       expireLinksMonths: stats.expire_links_months,
+      retentionImageDays: stats.retention_image_days,
+      retentionDocumentDays: stats.retention_document_days,
+      retentionVideoDays: stats.retention_video_days,
+      retentionLinkDays: stats.retention_link_days,
       countsByType,
       oldestActiveFileDate: oldestFile?.created_at ?? null,
       unresolvedReportsCount: unresolvedReports?.cnt ?? 0,
@@ -551,10 +643,39 @@ export function createAdminRoutes() {
     });
   });
 
+  app.get('/analytics', async (c) => {
+    const rawRange = (c.req.query('range') ?? '30d').trim();
+    if (rawRange !== '7d' && rawRange !== '30d' && rawRange !== '90d') {
+      return c.json({ error: 'Invalid range. Must be 7d, 30d, or 90d.' }, 400);
+    }
+    const analytics = await buildAdminAnalytics(c.env.DB, rawRange);
+    return c.json(analytics);
+  });
+
   app.get('/files', async (c) => {
     const q = (c.req.query('q') ?? '').trim();
     const typeFilter = (c.req.query('type') ?? '').trim();
     const statusFilter = (c.req.query('status') ?? '').trim();
+    const sortByRaw = (c.req.query('sortBy') ?? 'created_at').trim();
+    const sortDirRaw = (c.req.query('sortDir') ?? 'desc').trim().toLowerCase();
+    const sortColumn = VALID_FILE_SORT_COLUMNS[sortByRaw];
+    if (!sortColumn) {
+      return c.json({ error: 'Invalid sortBy parameter.' }, 400);
+    }
+    if (sortDirRaw !== 'asc' && sortDirRaw !== 'desc') {
+      return c.json({ error: 'Invalid sortDir parameter. Must be asc or desc.' }, 400);
+    }
+    const sortDir = sortDirRaw === 'asc' ? 'ASC' : 'DESC';
+
+    const dateFrom = parseDateFilter(c.req.query('dateFrom'), false);
+    const dateTo = parseDateFilter(c.req.query('dateTo'), true);
+    if (dateFrom === 'invalid' || dateTo === 'invalid') {
+      return c.json({ error: 'Invalid date filter. Use YYYY-MM-DD.' }, 400);
+    }
+    if (dateFrom !== null && dateTo !== null && dateFrom > dateTo) {
+      return c.json({ error: 'Start date cannot be after end date.' }, 400);
+    }
+
     const page = Math.max(1, Number.parseInt(c.req.query('page') ?? '1', 10) || 1);
     const pageSize = Math.min(50, Math.max(5, Number.parseInt(c.req.query('pageSize') ?? '20', 10) || 20));
     const offset = (page - 1) * pageSize;
@@ -569,6 +690,14 @@ export function createAdminRoutes() {
     if (statusFilter && ['active', 'removed', 'blocked'].includes(statusFilter)) {
       conditions.push('status = ?');
       bindings.push(statusFilter);
+    }
+    if (dateFrom !== null) {
+      conditions.push('created_at >= ?');
+      bindings.push(dateFrom);
+    }
+    if (dateTo !== null) {
+      conditions.push('created_at <= ?');
+      bindings.push(dateTo);
     }
     if (q) {
       conditions.push('(id LIKE ? OR original_name LIKE ? OR target_url LIKE ?)');
@@ -586,10 +715,10 @@ export function createAdminRoutes() {
     // Explicitly project ONLY safe fields (NEVER r2_key or delete_token_hash)
     const rows = await c.env.DB
       .prepare(
-        `SELECT id, type, original_name, mime_type, size_bytes, target_url, created_at, status, removed_reason
+        `SELECT id, type, original_name, mime_type, size_bytes, target_url, created_at, status, removed_reason, access_count, last_accessed_at
          FROM links_files
          ${where}
-         ORDER BY created_at DESC
+         ORDER BY ${sortColumn} ${sortDir}, id DESC
          LIMIT ? OFFSET ?`
       )
       .bind(...bindings, pageSize, offset)
@@ -600,6 +729,82 @@ export function createAdminRoutes() {
       total: countRow?.total ?? 0,
       page,
       pageSize,
+    });
+  });
+
+  app.post('/files/bulk-delete', async (c) => {
+    let body: { ids?: unknown };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 50) {
+      return c.json({ error: 'Provide between 1 and 50 item IDs to delete.' }, 400);
+    }
+
+    const uniqueIds = Array.from(
+      new Set(
+        body.ids
+          .filter((v): v is string => typeof v === 'string')
+          .map((s) => s.trim())
+          .filter((s) => /^[A-Za-z0-9_-]{4,24}$/.test(s))
+      )
+    );
+    if (uniqueIds.length === 0) {
+      return c.json({ error: 'No valid item IDs provided.' }, 400);
+    }
+
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    const foundRes = await c.env.DB
+      .prepare(`SELECT id, r2_key, size_bytes, status FROM links_files WHERE id IN (${placeholders})`)
+      .bind(...uniqueIds)
+      .all<Pick<LinkFileRow, 'id' | 'r2_key' | 'size_bytes' | 'status'>>();
+
+    const rows = foundRes.results ?? [];
+    if (rows.length === 0) {
+      return c.json({ error: 'No matching items found.' }, 404);
+    }
+
+    let bytesFreed = 0;
+    const stmts: D1PreparedStatement[] = [];
+    const originUrl = new URL(c.req.url).origin;
+
+    for (const row of rows) {
+      if (row.r2_key) {
+        await c.env.FILES.delete(row.r2_key).catch(() => {});
+      }
+      await purgeShortLinkCache(originUrl, row.id);
+      stmts.push(
+        c.env.DB
+          .prepare("UPDATE links_files SET status = 'removed', removed_reason = 'owner_delete' WHERE id = ?")
+          .bind(row.id)
+      );
+      if (row.status === 'active' && row.size_bytes > 0) {
+        bytesFreed += row.size_bytes;
+      }
+    }
+
+    if (bytesFreed > 0) {
+      stmts.push(
+        c.env.DB
+          .prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1')
+          .bind(bytesFreed)
+      );
+    }
+
+    await c.env.DB.batch(stmts);
+    if (bytesFreed > 0) {
+      const updatedStats = await getStorageStats(c.env.DB);
+      await recordDailyStorageSnapshot(c.env.DB, updatedStats.total_bytes);
+    }
+
+    return c.json({
+      ok: true,
+      deletedCount: rows.length,
+      bytesFreed,
+      deletedIds: rows.map((r) => r.id),
     });
   });
 
@@ -624,15 +829,20 @@ export function createAdminRoutes() {
         .bind(id),
     ];
 
-    if (row.status === 'active' && row.size_bytes > 0) {
+    const freed = row.status === 'active' && row.size_bytes > 0 ? row.size_bytes : 0;
+    if (freed > 0) {
       stmts.push(
         c.env.DB
           .prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1')
-          .bind(row.size_bytes)
+          .bind(freed)
       );
     }
 
     await c.env.DB.batch(stmts);
+    if (freed > 0) {
+      const updatedStats = await getStorageStats(c.env.DB);
+      await recordDailyStorageSnapshot(c.env.DB, updatedStats.total_bytes);
+    }
     await purgeShortLinkCache(new URL(c.req.url).origin, id);
 
     return c.json({ ok: true, id });
@@ -658,11 +868,18 @@ export function createAdminRoutes() {
 
     const targetAction = body.action ?? (row.status === 'blocked' ? 'unblock' : 'block');
     if (targetAction === 'block') {
+      const now = Date.now();
       await c.env.DB.batch([
         c.env.DB
           .prepare("UPDATE links_files SET status = 'blocked', removed_reason = 'abuse_blocked' WHERE id = ?")
           .bind(id),
-        c.env.DB.prepare('UPDATE reports SET resolved = 1 WHERE file_id = ?').bind(id),
+        c.env.DB
+          .prepare(
+            `UPDATE reports
+             SET resolved = 1, status = 'resolved', updated_at = ?
+             WHERE file_id = ? AND status IN ('open', 'reviewing')`
+          )
+          .bind(now, id),
       ]);
       await purgeShortLinkCache(new URL(c.req.url).origin, id);
       return c.json({ ok: true, id, status: 'blocked' });
@@ -676,6 +893,11 @@ export function createAdminRoutes() {
     return c.json({ ok: true, id, status: 'active' });
   });
 
+  app.get('/cleanup/preview', async (c) => {
+    const preview = await previewStorageCleanup(c.env);
+    return c.json({ ok: true, ...preview });
+  });
+
   app.post('/cleanup', async (c) => {
     const result = await runStorageCleanup({
       env: c.env,
@@ -687,24 +909,289 @@ export function createAdminRoutes() {
   });
 
   app.get('/reports', async (c) => {
-    const res = await c.env.DB
+    const statusFilter = (c.req.query('status') ?? '').trim();
+    const q = (c.req.query('q') ?? '').trim();
+    const page = Math.max(1, Number.parseInt(c.req.query('page') ?? '1', 10) || 1);
+    const pageSize = Math.min(100, Math.max(5, Number.parseInt(c.req.query('pageSize') ?? '50', 10) || 50));
+    const offset = (page - 1) * pageSize;
+
+    const conditions: string[] = [];
+    const bindings: (string | number)[] = [];
+
+    if (statusFilter) {
+      if (!VALID_REPORT_STATUSES.includes(statusFilter as ReportStatus)) {
+        return c.json({ error: 'Invalid report status filter.' }, 400);
+      }
+      conditions.push('r.status = ?');
+      bindings.push(statusFilter);
+    }
+    if (q) {
+      conditions.push('(r.file_id LIKE ? OR r.reason LIKE ? OR COALESCE(r.notes, "") LIKE ?)');
+      const like = `%${q}%`;
+      bindings.push(like, like, like);
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    const [countRow, countsRes, res] = await Promise.all([
+      c.env.DB
+        .prepare(`SELECT COUNT(*) AS total FROM reports r ${where}`)
+        .bind(...bindings)
+        .first<{ total: number }>(),
+      c.env.DB
+        .prepare('SELECT status, COUNT(*) AS cnt FROM reports GROUP BY status')
+        .all<{ status: ReportStatus; cnt: number }>(),
+      c.env.DB
+        .prepare(
+          `SELECT r.id, r.file_id, r.reason, r.time, r.resolved, r.status, r.notes, r.updated_at,
+                  l.type, l.original_name, l.target_url, l.status AS item_status
+           FROM reports r
+           LEFT JOIN links_files l ON l.id = r.file_id
+           ${where}
+           ORDER BY CASE WHEN r.status IN ('open', 'reviewing') THEN 0 ELSE 1 END ASC, r.time DESC
+           LIMIT ? OFFSET ?`
+        )
+        .bind(...bindings, pageSize, offset)
+        .all<ReportRow & { type?: string; original_name?: string; target_url?: string; item_status?: string }>(),
+    ]);
+
+    const countsByStatus: Record<ReportStatus, number> = {
+      open: 0,
+      reviewing: 0,
+      resolved: 0,
+      dismissed: 0,
+    };
+    for (const row of countsRes.results ?? []) {
+      countsByStatus[row.status] = row.cnt ?? 0;
+    }
+
+    return c.json({
+      reports: res.results ?? [],
+      total: countRow?.total ?? 0,
+      page,
+      pageSize,
+      countsByStatus,
+    });
+  });
+
+  app.patch('/reports/:id', async (c) => {
+    const id = Number.parseInt(c.req.param('id'), 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      return c.json({ error: 'Invalid report ID.' }, 400);
+    }
+
+    let body: {
+      status?: ReportStatus;
+      notes?: string | null;
+      takedownAction?: 'none' | 'block' | 'delete';
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    const existing = await c.env.DB
+      .prepare('SELECT * FROM reports WHERE id = ?')
+      .bind(id)
+      .first<ReportRow>();
+    if (!existing) {
+      return c.json({ error: 'Report not found.' }, 404);
+    }
+
+    if (body.status !== undefined && !VALID_REPORT_STATUSES.includes(body.status)) {
+      return c.json({ error: 'Invalid report status.' }, 400);
+    }
+    const takedownAction = body.takedownAction ?? 'none';
+    if (!['none', 'block', 'delete'].includes(takedownAction)) {
+      return c.json({ error: 'Invalid takedown action.' }, 400);
+    }
+
+    const notes =
+      body.notes === undefined
+        ? existing.notes
+        : body.notes === null
+        ? null
+        : String(body.notes).trim().slice(0, 1000) || null;
+
+    const nextStatus: ReportStatus =
+      body.status ?? (takedownAction !== 'none' ? 'resolved' : existing.status);
+    const nextResolved = nextStatus === 'resolved' || nextStatus === 'dismissed' ? 1 : 0;
+    const now = Date.now();
+    const originUrl = new URL(c.req.url).origin;
+
+    const stmts: D1PreparedStatement[] = [
+      c.env.DB
+        .prepare(
+          'UPDATE reports SET status = ?, resolved = ?, notes = ?, updated_at = ? WHERE id = ?'
+        )
+        .bind(nextStatus, nextResolved, notes, now, id),
+    ];
+
+    let freedBytes = 0;
+    if (takedownAction === 'block') {
+      stmts.push(
+        c.env.DB
+          .prepare(
+            "UPDATE links_files SET status = 'blocked', removed_reason = 'abuse_blocked' WHERE id = ?"
+          )
+          .bind(existing.file_id)
+      );
+      await purgeShortLinkCache(originUrl, existing.file_id);
+    } else if (takedownAction === 'delete') {
+      const target = await c.env.DB
+        .prepare('SELECT id, r2_key, size_bytes, status FROM links_files WHERE id = ?')
+        .bind(existing.file_id)
+        .first<Pick<LinkFileRow, 'id' | 'r2_key' | 'size_bytes' | 'status'>>();
+      if (target) {
+        if (target.r2_key) {
+          await c.env.FILES.delete(target.r2_key).catch(() => {});
+        }
+        stmts.push(
+          c.env.DB
+            .prepare(
+              "UPDATE links_files SET status = 'removed', removed_reason = 'owner_delete' WHERE id = ?"
+            )
+            .bind(target.id)
+        );
+        if (target.status === 'active' && target.size_bytes > 0) {
+          freedBytes = target.size_bytes;
+          stmts.push(
+            c.env.DB
+              .prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1')
+              .bind(freedBytes)
+          );
+        }
+        await purgeShortLinkCache(originUrl, target.id);
+      }
+    }
+
+    await c.env.DB.batch(stmts);
+    if (freedBytes > 0) {
+      const updatedStats = await getStorageStats(c.env.DB);
+      await recordDailyStorageSnapshot(c.env.DB, updatedStats.total_bytes, now);
+    }
+
+    const updated = await c.env.DB
       .prepare(
-        `SELECT r.id, r.file_id, r.reason, r.time, r.resolved,
+        `SELECT r.id, r.file_id, r.reason, r.time, r.resolved, r.status, r.notes, r.updated_at,
                 l.type, l.original_name, l.target_url, l.status AS item_status
          FROM reports r
          LEFT JOIN links_files l ON l.id = r.file_id
-         ORDER BY r.resolved ASC, r.time DESC
-         LIMIT 50`
+         WHERE r.id = ?`
       )
-      .all<ReportRow & { type?: string; original_name?: string; target_url?: string; item_status?: string }>();
-    return c.json({ reports: res.results ?? [] });
+      .bind(id)
+      .first<ReportRow & { type?: string; original_name?: string; target_url?: string; item_status?: string }>();
+
+    return c.json({ ok: true, report: updated });
   });
 
   app.post('/reports/:id/resolve', async (c) => {
     const id = Number.parseInt(c.req.param('id'), 10);
     if (!Number.isFinite(id)) return c.json({ error: 'Invalid report ID' }, 400);
-    await c.env.DB.prepare('UPDATE reports SET resolved = 1 WHERE id = ?').bind(id).run();
+    await c.env.DB
+      .prepare("UPDATE reports SET resolved = 1, status = 'resolved', updated_at = ? WHERE id = ?")
+      .bind(Date.now(), id)
+      .run();
     return c.json({ ok: true });
+  });
+
+  app.get('/logs/cleanup', async (c) => {
+    const trigger = (c.req.query('trigger') ?? '').trim();
+    const q = (c.req.query('q') ?? '').trim();
+    const page = Math.max(1, Number.parseInt(c.req.query('page') ?? '1', 10) || 1);
+    const pageSize = Math.min(50, Math.max(5, Number.parseInt(c.req.query('pageSize') ?? '20', 10) || 20));
+    const offset = (page - 1) * pageSize;
+
+    const conditions: string[] = [];
+    const bindings: (string | number)[] = [];
+
+    if (trigger) {
+      if (!['upload', 'daily', 'manual'].includes(trigger)) {
+        return c.json({ error: 'Invalid cleanup trigger filter.' }, 400);
+      }
+      conditions.push('trigger = ?');
+      bindings.push(trigger);
+    }
+    if (q) {
+      conditions.push('(trigger LIKE ? OR CAST(id AS TEXT) LIKE ? OR CAST(files_deleted AS TEXT) LIKE ?)');
+      const like = `%${q}%`;
+      bindings.push(like, like, like);
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [countRow, rows] = await Promise.all([
+      c.env.DB
+        .prepare(`SELECT COUNT(*) AS total FROM cleanup_log ${where}`)
+        .bind(...bindings)
+        .first<{ total: number }>(),
+      c.env.DB
+        .prepare(
+          `SELECT id, run_time, files_deleted, bytes_freed, total_after, trigger
+           FROM cleanup_log
+           ${where}
+           ORDER BY run_time DESC, id DESC
+           LIMIT ? OFFSET ?`
+        )
+        .bind(...bindings, pageSize, offset)
+        .all<CleanupLogRow>(),
+    ]);
+
+    return c.json({
+      items: rows.results ?? [],
+      total: countRow?.total ?? 0,
+      page,
+      pageSize,
+    });
+  });
+
+  app.get('/logs/logins', async (c) => {
+    const successParam = (c.req.query('success') ?? '').trim();
+    const q = (c.req.query('q') ?? '').trim();
+    const page = Math.max(1, Number.parseInt(c.req.query('page') ?? '1', 10) || 1);
+    const pageSize = Math.min(50, Math.max(5, Number.parseInt(c.req.query('pageSize') ?? '20', 10) || 20));
+    const offset = (page - 1) * pageSize;
+
+    const conditions: string[] = [];
+    const bindings: (string | number)[] = [];
+
+    if (successParam !== '') {
+      if (successParam !== '0' && successParam !== '1') {
+        return c.json({ error: 'Invalid success filter. Use 0 or 1.' }, 400);
+      }
+      conditions.push('success = ?');
+      bindings.push(Number.parseInt(successParam, 10));
+    }
+    if (q) {
+      conditions.push('(ip LIKE ? OR CAST(id AS TEXT) LIKE ?)');
+      const like = `%${q}%`;
+      bindings.push(like, like);
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [countRow, rows] = await Promise.all([
+      c.env.DB
+        .prepare(`SELECT COUNT(*) AS total FROM login_attempts ${where}`)
+        .bind(...bindings)
+        .first<{ total: number }>(),
+      c.env.DB
+        .prepare(
+          `SELECT id, time, ip, success
+           FROM login_attempts
+           ${where}
+           ORDER BY time DESC, id DESC
+           LIMIT ? OFFSET ?`
+        )
+        .bind(...bindings, pageSize, offset)
+        .all<{ id: number; time: number; ip: string; success: number }>(),
+    ]);
+
+    return c.json({
+      items: rows.results ?? [],
+      total: countRow?.total ?? 0,
+      page,
+      pageSize,
+    });
   });
 
   app.patch('/settings', async (c) => {
@@ -712,6 +1199,10 @@ export function createAdminRoutes() {
       triggerPct?: number;
       targetPct?: number;
       expireLinksMonths?: number | null;
+      retentionImageDays?: number | null;
+      retentionDocumentDays?: number | null;
+      retentionVideoDays?: number | null;
+      retentionLinkDays?: number | null;
     };
     try {
       body = await c.req.json();
@@ -725,6 +1216,14 @@ export function createAdminRoutes() {
     const expireLinksMonths = body.expireLinksMonths === undefined
       ? stats.expire_links_months
       : body.expireLinksMonths;
+
+    const retentionImageDays = parseRetentionDays(body.retentionImageDays, stats.retention_image_days);
+    const retentionDocumentDays = parseRetentionDays(
+      body.retentionDocumentDays,
+      stats.retention_document_days
+    );
+    const retentionVideoDays = parseRetentionDays(body.retentionVideoDays, stats.retention_video_days);
+    const retentionLinkDays = parseRetentionDays(body.retentionLinkDays, stats.retention_link_days);
 
     if (!Number.isInteger(triggerPct) || triggerPct < 50 || triggerPct > 90) {
       return c.json({ error: 'Trigger threshold must be an integer between 50% and 90%.' }, 400);
@@ -741,17 +1240,46 @@ export function createAdminRoutes() {
     ) {
       return c.json({ error: 'Link expiry must be disabled (null) or between 1 and 60 months.' }, 400);
     }
+    if (
+      retentionImageDays === 'invalid' ||
+      retentionDocumentDays === 'invalid' ||
+      retentionVideoDays === 'invalid' ||
+      retentionLinkDays === 'invalid'
+    ) {
+      return c.json(
+        { error: 'Per-type retention rules must be disabled (null) or an integer between 1 and 3650 days.' },
+        400
+      );
+    }
 
     await c.env.DB
       .prepare(
         `UPDATE storage_stats
-         SET trigger_pct = ?, target_pct = ?, expire_links_months = ?
+         SET trigger_pct = ?, target_pct = ?, expire_links_months = ?,
+             retention_image_days = ?, retention_document_days = ?, retention_video_days = ?, retention_link_days = ?
          WHERE id = 1`
       )
-      .bind(triggerPct, targetPct, expireLinksMonths)
+      .bind(
+        triggerPct,
+        targetPct,
+        expireLinksMonths,
+        retentionImageDays,
+        retentionDocumentDays,
+        retentionVideoDays,
+        retentionLinkDays
+      )
       .run();
 
-    return c.json({ ok: true, triggerPct, targetPct, expireLinksMonths });
+    return c.json({
+      ok: true,
+      triggerPct,
+      targetPct,
+      expireLinksMonths,
+      retentionImageDays,
+      retentionDocumentDays,
+      retentionVideoDays,
+      retentionLinkDays,
+    });
   });
 
   // ---- Gemini API Keys & Extraction Settings (never exposes raw keys) ----
@@ -936,6 +1464,37 @@ export function createAdminRoutes() {
     return c.json({ ok: true, id, enabled: nextEnabled === 1, label: nextLabel });
   });
 
+  app.post('/gemini-keys/:id/test', async (c) => {
+    const id = c.req.param('id').trim();
+    if (!id) return c.json({ error: 'Invalid key ID.' }, 400);
+
+    const ip = getClientIp(c.req.raw);
+    const rate = await checkRateLimit({
+      db: c.env.DB,
+      key: `test_gemini_key:${ip}`,
+      limit: 20,
+      windowMs: 5 * 60 * 1000,
+    });
+    if (!rate.allowed) {
+      return c.json(
+        { error: `Too many key test requests. Try again in ${rate.retryAfterSeconds}s.` },
+        429
+      );
+    }
+
+    const result = await testGeminiKeyById(c.env, id);
+    if (!result.found) {
+      return c.json({ error: result.message }, 404);
+    }
+    return c.json({
+      ok: result.valid,
+      valid: result.valid,
+      statusCode: result.statusCode ?? null,
+      latencyMs: result.latencyMs ?? null,
+      message: result.message,
+    });
+  });
+
   app.delete('/gemini-keys/:id', async (c) => {
     const id = c.req.param('id').trim();
     const res = await c.env.DB
@@ -947,6 +1506,207 @@ export function createAdminRoutes() {
       return c.json({ error: 'API key not found.' }, 404);
     }
     return c.json({ ok: true, id });
+  });
+
+  // ---- Account & Session Management ----
+  app.post('/change-password', async (c) => {
+    const auth = await authenticateAdminSession(c);
+    if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+
+    const ip = getClientIp(c.req.raw);
+    const rateKey = `change_pw_fail:${ip}`;
+    const lock = await isRateLimited({
+      db: c.env.DB,
+      key: rateKey,
+      limit: 5,
+      windowMs: LOGIN_WINDOW_MS,
+    });
+    if (lock.limited) {
+      return c.json(
+        { error: `Too many failed password attempts. Try again in ${lock.retryAfterSeconds}s.` },
+        429
+      );
+    }
+
+    let body: { currentPassword?: string; newPassword?: string; revokeOtherSessions?: boolean };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    const currentPassword = body.currentPassword ?? '';
+    const newPassword = body.newPassword ?? '';
+    const revokeOthers = body.revokeOtherSessions !== false;
+
+    if (!currentPassword) {
+      return c.json({ error: 'Current password is required.' }, 400);
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > 256) {
+      return c.json(
+        { error: `New password must be at least ${MIN_PASSWORD_LENGTH} characters long.` },
+        400
+      );
+    }
+    if (newPassword === currentPassword) {
+      return c.json({ error: 'New password must be different from your current password.' }, 400);
+    }
+
+    const currentValid = await verifyPassword(
+      currentPassword,
+      auth.admin.password_hash,
+      auth.admin.salt
+    );
+    if (!currentValid) {
+      await checkRateLimit({
+        db: c.env.DB,
+        key: rateKey,
+        limit: 5,
+        windowMs: LOGIN_WINDOW_MS,
+      });
+      return c.json({ error: 'Current password is incorrect.' }, 401);
+    }
+
+    await clearRateLimit(c.env.DB, rateKey);
+    const { hashHex, saltHex } = await hashPassword(newPassword);
+    const stmts: D1PreparedStatement[] = [
+      c.env.DB
+        .prepare('UPDATE admin_user SET password_hash = ?, salt = ? WHERE id = 1')
+        .bind(hashHex, saltHex),
+    ];
+    if (revokeOthers) {
+      stmts.push(
+        c.env.DB
+          .prepare('DELETE FROM admin_sessions WHERE token_hash != ?')
+          .bind(auth.tokenHash)
+      );
+    }
+    await c.env.DB.batch(stmts);
+
+    return c.json({
+      ok: true,
+      message: revokeOthers
+        ? 'Password updated and other active sessions signed out.'
+        : 'Password updated successfully.',
+    });
+  });
+
+  app.get('/sessions', async (c) => {
+    const auth = await authenticateAdminSession(c);
+    if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+
+    const now = Date.now();
+    const res = await c.env.DB
+      .prepare(
+        `SELECT token_hash, created_at, expires_at, last_seen_at, label
+         FROM admin_sessions
+         WHERE expires_at > ?
+         ORDER BY COALESCE(last_seen_at, created_at) DESC`
+      )
+      .bind(now)
+      .all<AdminSessionRow>();
+
+    const sessions = await Promise.all(
+      (res.results ?? []).map(async (row) => {
+        const sessionId = (await sha256Hex(`sid:${row.token_hash}`)).slice(0, 16);
+        return {
+          sessionId,
+          label: row.label || 'Admin Browser',
+          createdAt: row.created_at,
+          lastSeenAt: row.last_seen_at ?? row.created_at,
+          expiresAt: row.expires_at,
+          isCurrent: row.token_hash === auth.tokenHash,
+        };
+      })
+    );
+
+    return c.json({ sessions });
+  });
+
+  app.post('/sessions/revoke-all', async (c) => {
+    const auth = await authenticateAdminSession(c);
+    if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+
+    let body: { keepCurrent?: boolean } = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      // default revoke all sessions
+    }
+
+    const keepCurrent = Boolean(body.keepCurrent);
+    if (keepCurrent) {
+      const res = await c.env.DB
+        .prepare('DELETE FROM admin_sessions WHERE token_hash != ?')
+        .bind(auth.tokenHash)
+        .run();
+      return c.json({
+        ok: true,
+        revokedCount: res.meta.changes ?? 0,
+        signedOutCurrent: false,
+      });
+    }
+
+    const res = await c.env.DB.prepare('DELETE FROM admin_sessions').run();
+    c.header(
+      'Set-Cookie',
+      buildSessionCookieHeader({
+        value: '',
+        maxAgeSeconds: 0,
+        requestUrl: c.req.url,
+        sameOrigin: c.env.SAME_ORIGIN_COOKIES === 'true',
+      })
+    );
+    return c.json({
+      ok: true,
+      revokedCount: res.meta.changes ?? 0,
+      signedOutCurrent: true,
+    });
+  });
+
+  app.delete('/sessions/:sessionId', async (c) => {
+    const auth = await authenticateAdminSession(c);
+    if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+
+    const targetId = c.req.param('sessionId').trim();
+    if (!/^[a-f0-9]{16}$/i.test(targetId)) {
+      return c.json({ error: 'Invalid session ID.' }, 400);
+    }
+
+    const now = Date.now();
+    const res = await c.env.DB
+      .prepare('SELECT token_hash FROM admin_sessions WHERE expires_at > ?')
+      .bind(now)
+      .all<{ token_hash: string }>();
+
+    let matchedHash: string | null = null;
+    for (const row of res.results ?? []) {
+      const sid = (await sha256Hex(`sid:${row.token_hash}`)).slice(0, 16);
+      if (sid.toLowerCase() === targetId.toLowerCase()) {
+        matchedHash = row.token_hash;
+        break;
+      }
+    }
+
+    if (!matchedHash) {
+      return c.json({ error: 'Session not found.' }, 404);
+    }
+
+    await c.env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').bind(matchedHash).run();
+    const revokedCurrent = matchedHash === auth.tokenHash;
+    if (revokedCurrent) {
+      c.header(
+        'Set-Cookie',
+        buildSessionCookieHeader({
+          value: '',
+          maxAgeSeconds: 0,
+          requestUrl: c.req.url,
+          sameOrigin: c.env.SAME_ORIGIN_COOKIES === 'true',
+        })
+      );
+    }
+
+    return c.json({ ok: true, revokedCurrent });
   });
 
   return app;
