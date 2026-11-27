@@ -28,7 +28,7 @@ export interface QrGeneratorPrefs {
 
 export const DEFAULT_QR_GENERATOR_PREFS: QrGeneratorPrefs = {
   activeTab: 'link',
-  sizePx: 300,
+  sizePx: 1000,
   ecl: 'M',
   fgColor: '#0A1832',
   bgColor: '#FFFFFF',

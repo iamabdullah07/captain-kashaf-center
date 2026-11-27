@@ -193,12 +193,17 @@ export function QRPreview({
           {record ? (
             <>
               {/* Short URL + Copy */}
-              <div className="text-[11px] font-medium text-slate-600 bg-amber-50/60 border border-amber-200/80 rounded-xl px-3 py-2 truncate">
-                Active QR target:{' '}
-                <strong className="text-[#0A1832]">
-                  {record.originalName || record.targetUrl || record.id}
-                </strong>{' '}
-                <span className="font-mono text-slate-500">({record.id})</span>
+              <div className="text-[11px] font-medium text-slate-600 bg-amber-50/60 border border-amber-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                <span className="truncate">
+                  Active QR target:{' '}
+                  <strong className="text-[#0A1832]">
+                    {record.originalName || record.targetUrl || record.id}
+                  </strong>{' '}
+                  <span className="font-mono text-slate-500">({record.id})</span>
+                </span>
+                <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                  V{assets.version} · {assets.moduleCount}×{assets.moduleCount} · {assets.effectiveEcl}
+                </span>
               </div>
 
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center gap-2">
@@ -267,7 +272,7 @@ export function QRPreview({
                     `captain-kashaf-qr-${fileSlug}-${assets.sizePx}px.png`
                   )
                 }
-                title={`Download PNG (${assets.sizePx} × ${assets.sizePx} px)`}
+                title={`Download PNG (${assets.exportPngSizePx} × ${assets.exportPngSizePx} px, ${assets.modulePx} px/module)`}
                 className="py-2.5 px-2 rounded-xl bg-[#0A1832] hover:bg-[#13294B] border border-[#0A1832] text-white text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer shadow-xs"
               >
                 <Download className="w-3.5 h-3.5 text-[#D9A441] shrink-0" />

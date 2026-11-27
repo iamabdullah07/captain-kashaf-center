@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import jsQR from 'jsqr';
 import {
+  buildCrispSvg,
   buildMatrixGrid,
   buildQrPixelBuffer,
+  computeExportPngDimensions,
+  computeWholePixelScale,
   evaluateQrContrast,
+  MIN_EXPORT_MODULE_PX,
+  MIN_EXPORT_PNG_PX,
   verifyTransparentBufferOnLightBg,
 } from '../src/lib/qrEngine';
 import {
@@ -14,13 +19,17 @@ import {
 } from '../src/lib/fileCheck';
 
 describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
-  it('blocks low contrast and inverted light-on-dark QR color combinations', () => {
+  it('warns on low contrast below 4:1 without blocking, and blocks inverted light-on-dark colors', () => {
     const good = evaluateQrContrast('#0A1832', '#FFFFFF');
     expect(good.isBlocked).toBe(false);
+    expect(good.isWarning).toBe(false);
     expect(good.ratio).toBeGreaterThan(14);
 
     const low = evaluateQrContrast('#94A3B8', '#FFFFFF');
-    expect(low.isBlocked).toBe(true);
+    expect(low.isBlocked).toBe(false);
+    expect(low.isWarning).toBe(true);
+    expect(low.ratio).toBeLessThan(4.0);
+    expect(low.message).toContain('4.0:1');
 
     const inverted = evaluateQrContrast('#FFFFFF', '#0A1832');
     expect(inverted.isBlocked).toBe(true);
@@ -43,11 +52,17 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
     expect(validateSelectedFile(validPptx, 'document').ok).toBe(true);
   });
 
-  it('produces pixel-exact normal QR buffers that decode cleanly with jsQR at 200px and 500px', () => {
+  it('produces whole-pixel scale buffers that decode cleanly with jsQR and enforce >= 1000px & >= 10px/module exports', () => {
     const shortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/AbC123xYz';
     const matrix = buildMatrixGrid(shortUrl, 'M');
+    const n = matrix.length;
+    expect(n).toBe(33); // Version 4 uppercase alphanumeric
 
-    for (const targetPx of [200, 500]) {
+    for (const targetPx of [200, 500, 1000, 1500]) {
+      const expected = computeWholePixelScale(targetPx, n, 4);
+      expect(expected.scale).toBe(Math.floor(targetPx / (n + 8)));
+      expect(expected.imagePx).toBe(expected.scale * (n + 8));
+
       const buf = buildQrPixelBuffer({
         matrix,
         targetSizePx: targetPx,
@@ -56,13 +71,34 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
         bgColor: '#FFFFFF',
       });
 
-      expect(buf.width).toBe(targetPx);
-      expect(buf.height).toBe(targetPx);
+      expect(buf.scale).toBe(expected.scale);
+      expect(buf.width).toBe(expected.imagePx);
+      expect(buf.height).toBe(expected.imagePx);
 
       const decoded = jsQR(buf.data, buf.width, buf.height, { inversionAttempts: 'dontInvert' });
       expect(decoded).not.toBeNull();
       expect(decoded?.data).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/ABC123XYZ');
     }
+
+    // Export guarantees >= 1000 px and >= 10 px/module even if UI preset is 300px
+    for (const preset of [200, 300, 1000, 1500, 2100]) {
+      const exportDims = computeExportPngDimensions(preset, n, 4);
+      expect(exportDims.scale).toBeGreaterThanOrEqual(MIN_EXPORT_MODULE_PX);
+      expect(exportDims.imagePx).toBeGreaterThanOrEqual(MIN_EXPORT_PNG_PX);
+      expect(exportDims.imagePx % (n + 8)).toBe(0);
+    }
+
+    // Crisp single-path SVG includes 4-module quiet zone viewBox and shape-rendering crispEdges
+    const svg = buildCrispSvg({
+      matrix,
+      sizePx: 1025,
+      quietZoneModules: 4,
+      fgColor: '#0A1832',
+      bgColor: '#FFFFFF',
+    });
+    expect(svg).toContain(`viewBox="0 0 ${n + 8} ${n + 8}"`);
+    expect(svg).toContain('shape-rendering="crispEdges"');
+    expect((svg.match(/<path /g) ?? []).length).toBe(1);
   });
 
   it('generates zero-margin transparent QR buffer that decodes cleanly with jsQR on a light background', () => {

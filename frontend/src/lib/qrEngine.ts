@@ -101,9 +101,9 @@ export function evaluateQrContrast(fgHex: string, bgHex: string): ContrastCheckR
     return {
       ratio,
       isLightOnDark: false,
-      isBlocked: true,
-      isWarning: false,
-      message: `Contrast ratio (${ratio}:1) is too low. Must be at least 4.0:1 to scan reliably.`,
+      isBlocked: false,
+      isWarning: true,
+      message: `Low contrast (${ratio}:1, below 4.0:1) — some cameras may struggle to scan reliably.`,
     };
   }
 
@@ -126,6 +126,9 @@ export function evaluateQrContrast(fgHex: string, bgHex: string): ContrastCheckR
   };
 }
 
+export const MIN_EXPORT_PNG_PX = 1000;
+export const MIN_EXPORT_MODULE_PX = 10;
+
 export interface GeneratedQrAssets {
   shortUrl: string;
   payload: string;
@@ -134,6 +137,8 @@ export interface GeneratedQrAssets {
   totalBits: number;
   segments: QrSegmentInfo[];
   sizePx: QrSizeOption;
+  exportPngSizePx: number;
+  modulePx: number;
   requestedEcl: QrErrorCorrection;
   effectiveEcl: QrErrorCorrection;
   effectiveMargin: boolean;
@@ -148,6 +153,46 @@ export interface GeneratedQrAssets {
   matrix: boolean[][];
   fgColor: string;
   bgColor: string;
+}
+
+/**
+ * Computes integer pixels per module (`floor(targetPixels / (modules + 2 * quietZone))`)
+ * so PNG outputs have crisp edges without fractional scaling artifacts.
+ */
+export function computeWholePixelScale(
+  targetPixels: number,
+  moduleCount: number,
+  quietZoneModules = 4
+): { scale: number; totalModules: number; imagePx: number } {
+  const totalModules = moduleCount + quietZoneModules * 2;
+  const scale = Math.max(1, Math.floor(targetPixels / totalModules));
+  return {
+    scale,
+    totalModules,
+    imagePx: scale * totalModules,
+  };
+}
+
+/**
+ * Ensures exported PNG dimensions are always >= 1000 px and >= 10 px per module,
+ * aligned strictly to whole pixels per module.
+ */
+export function computeExportPngDimensions(
+  requestedSizePx: number,
+  moduleCount: number,
+  quietZoneModules = 4
+): { scale: number; totalModules: number; imagePx: number } {
+  const totalModules = moduleCount + quietZoneModules * 2;
+  const targetPx = Math.max(requestedSizePx, MIN_EXPORT_PNG_PX);
+  let scale = Math.max(MIN_EXPORT_MODULE_PX, Math.floor(targetPx / totalModules));
+  if (scale * totalModules < MIN_EXPORT_PNG_PX) {
+    scale = Math.max(MIN_EXPORT_MODULE_PX, Math.ceil(MIN_EXPORT_PNG_PX / totalModules));
+  }
+  return {
+    scale,
+    totalModules,
+    imagePx: scale * totalModules,
+  };
 }
 
 export function matrixFromQrData(qr: BuiltQrPayload['qr']): boolean[][] {
@@ -173,7 +218,7 @@ export function buildMatrixGrid(
 }
 
 /**
- * Pure RGBA pixel buffer generator (works in both browser and Node tests).
+ * Pure RGBA pixel buffer generator with exact whole pixels per module (`scale * totalModules`).
  * When `bgColor` is null, background pixels are fully transparent (alpha = 0).
  */
 export function buildQrPixelBuffer(params: {
@@ -183,17 +228,17 @@ export function buildQrPixelBuffer(params: {
   fgColor: string;
   bgColor: string | null;
   tightTransparent?: boolean;
-}): { width: number; height: number; data: Uint8ClampedArray } {
-  const { matrix, targetSizePx, quietZoneModules, fgColor, bgColor, tightTransparent = false } = params;
+}): { width: number; height: number; scale: number; data: Uint8ClampedArray } {
+  const { matrix, targetSizePx, quietZoneModules, fgColor, bgColor } = params;
   const fgRgb = parseHexRgb(fgColor) ?? [10, 24, 50];
   const bgRgb = bgColor ? (parseHexRgb(bgColor) ?? [255, 255, 255]) : null;
 
   const n = matrix.length;
-  const totalModules = n + quietZoneModules * 2;
-  const modulePx = Math.max(1, Math.floor(targetSizePx / totalModules));
-  const drawnSize = modulePx * totalModules;
-  const canvasSize = tightTransparent ? drawnSize : targetSizePx;
-  const offset = tightTransparent ? 0 : Math.floor((canvasSize - drawnSize) / 2);
+  const { scale: modulePx, imagePx: canvasSize } = computeWholePixelScale(
+    targetSizePx,
+    n,
+    quietZoneModules
+  );
 
   const data = new Uint8ClampedArray(canvasSize * canvasSize * 4);
   if (bgRgb) {
@@ -208,8 +253,8 @@ export function buildQrPixelBuffer(params: {
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
       if (!matrix[r][c]) continue;
-      const x0 = offset + (c + quietZoneModules) * modulePx;
-      const y0 = offset + (r + quietZoneModules) * modulePx;
+      const x0 = (c + quietZoneModules) * modulePx;
+      const y0 = (r + quietZoneModules) * modulePx;
       for (let dy = 0; dy < modulePx; dy++) {
         for (let dx = 0; dx < modulePx; dx++) {
           const idx = ((y0 + dy) * canvasSize + (x0 + dx)) * 4;
@@ -222,7 +267,7 @@ export function buildQrPixelBuffer(params: {
     }
   }
 
-  return { width: canvasSize, height: canvasSize, data };
+  return { width: canvasSize, height: canvasSize, scale: modulePx, data };
 }
 
 /**
@@ -279,7 +324,31 @@ function renderMatrixToCanvas(params: {
   return canvas;
 }
 
-function buildCrispSvg(params: {
+/**
+ * Merges consecutive dark modules on each row into horizontal runs so SVG and PDF
+ * vector paths stay compact and free of internal vertical seam artifacts.
+ */
+export function collectMergedHorizontalRuns(
+  matrix: boolean[][]
+): Array<{ row: number; col: number; len: number }> {
+  const n = matrix.length;
+  const runs: Array<{ row: number; col: number; len: number }> = [];
+  for (let r = 0; r < n; r++) {
+    let runStart = -1;
+    for (let c = 0; c <= n; c++) {
+      const dark = c < n && matrix[r][c];
+      if (dark && runStart === -1) {
+        runStart = c;
+      } else if (!dark && runStart !== -1) {
+        runs.push({ row: r, col: runStart, len: c - runStart });
+        runStart = -1;
+      }
+    }
+  }
+  return runs;
+}
+
+export function buildCrispSvg(params: {
   matrix: boolean[][];
   sizePx: number;
   quietZoneModules: number;
@@ -289,23 +358,12 @@ function buildCrispSvg(params: {
   const { matrix, sizePx, quietZoneModules, fgColor, bgColor } = params;
   const n = matrix.length;
   const total = n + quietZoneModules * 2;
-  const paths: string[] = [];
-
-  for (let r = 0; r < n; r++) {
-    let runStart = -1;
-    for (let c = 0; c <= n; c++) {
-      const dark = c < n && matrix[r][c];
-      if (dark && runStart === -1) {
-        runStart = c;
-      } else if (!dark && runStart !== -1) {
-        const len = c - runStart;
-        const x = runStart + quietZoneModules;
-        const y = r + quietZoneModules;
-        paths.push(`M${x},${y}h${len}v1h-${len}z`);
-        runStart = -1;
-      }
-    }
-  }
+  const runs = collectMergedHorizontalRuns(matrix);
+  const paths = runs.map(({ row, col, len }) => {
+    const x = col + quietZoneModules;
+    const y = row + quietZoneModules;
+    return `M${x},${y}h${len}v1h-${len}z`;
+  });
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${sizePx}" height="${sizePx}" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges">`,
@@ -363,10 +421,13 @@ export function generateVerifiedQr(params: {
 
   const matrix = matrixFromQrData(built.qr);
   const qz = params.safeMargin ? 4 : 0;
-  const checkSize = params.sizePx > 1000 ? 500 : params.sizePx;
+  const exportDims = computeExportPngDimensions(params.sizePx, matrix.length, qz);
+  const transparentDims = computeExportPngDimensions(params.sizePx, matrix.length, 0);
+
+  const checkTargetPx = Math.min(exportDims.imagePx, 1200);
   const checkCanvas = renderMatrixToCanvas({
     matrix,
-    targetSizePx: checkSize,
+    targetSizePx: checkTargetPx,
     quietZoneModules: qz,
     fgColor: params.fgColor,
     bgColor: params.bgColor,
@@ -380,14 +441,14 @@ export function generateVerifiedQr(params: {
     verified = verifyTransparentBufferOnLightBg(
       buildQrPixelBuffer({
         matrix,
-        targetSizePx: checkSize,
+        targetSizePx: checkTargetPx,
         quietZoneModules: 0,
         fgColor: params.fgColor,
         bgColor: params.bgColor,
         tightTransparent: true,
       }),
       built.payload,
-      24
+      exportDims.scale * 4
     );
   }
 
@@ -400,11 +461,11 @@ export function generateVerifiedQr(params: {
   }
 
   const chosenCanvas =
-    checkSize === params.sizePx
+    checkCanvas.width === exportDims.imagePx
       ? checkCanvas
       : renderMatrixToCanvas({
           matrix,
-          targetSizePx: params.sizePx,
+          targetSizePx: exportDims.imagePx,
           quietZoneModules: qz,
           fgColor: params.fgColor,
           bgColor: params.bgColor,
@@ -414,10 +475,10 @@ export function generateVerifiedQr(params: {
   const pngDataUrl = chosenCanvas.toDataURL('image/png');
   const jpgDataUrl = chosenCanvas.toDataURL('image/jpeg', 0.96);
 
-  // Transparent PNG: zero white margin, transparent background (only foreground QR dots)
+  // Transparent PNG: zero white margin, transparent background (only foreground QR dots), >= 1000 px & >= 10 px/module
   const transparentCanvas = renderMatrixToCanvas({
     matrix,
-    targetSizePx: params.sizePx,
+    targetSizePx: transparentDims.imagePx,
     quietZoneModules: 0,
     fgColor: params.fgColor,
     bgColor: null,
@@ -427,7 +488,7 @@ export function generateVerifiedQr(params: {
 
   const transparentCheckBuf = buildQrPixelBuffer({
     matrix,
-    targetSizePx: params.sizePx > 1000 ? 500 : params.sizePx,
+    targetSizePx: Math.min(transparentDims.imagePx, 1000),
     quietZoneModules: 0,
     fgColor: params.fgColor,
     bgColor: null,
@@ -436,12 +497,12 @@ export function generateVerifiedQr(params: {
   const transparentVerified = verifyTransparentBufferOnLightBg(
     transparentCheckBuf,
     built.payload,
-    24
+    transparentCheckBuf.scale * 4
   );
 
   const svgString = buildCrispSvg({
     matrix,
-    sizePx: params.sizePx,
+    sizePx: exportDims.imagePx,
     quietZoneModules: qz,
     fgColor: params.fgColor,
     bgColor: params.bgColor,
@@ -455,6 +516,8 @@ export function generateVerifiedQr(params: {
     totalBits: built.totalBits,
     segments: built.segments,
     sizePx: params.sizePx,
+    exportPngSizePx: exportDims.imagePx,
+    modulePx: exportDims.scale,
     requestedEcl: params.errorCorrection,
     effectiveEcl: params.errorCorrection,
     effectiveMargin: params.safeMargin,
@@ -496,18 +559,14 @@ export async function downloadQrAsPdf(
   doc.rect(startX, startY, qrBlockMm, qrBlockMm, 'F');
 
   doc.setFillColor(assets.fgColor);
-  for (let r = 0; r < assets.moduleCount; r++) {
-    for (let c = 0; c < assets.moduleCount; c++) {
-      if (assets.matrix[r][c]) {
-        doc.rect(
-          startX + (c + quietZone) * modMm,
-          startY + (r + quietZone) * modMm,
-          modMm + 0.02,
-          modMm + 0.02,
-          'F'
-        );
-      }
-    }
+  for (const { row, col, len } of collectMergedHorizontalRuns(assets.matrix)) {
+    doc.rect(
+      startX + (col + quietZone) * modMm,
+      startY + (row + quietZone) * modMm,
+      len * modMm,
+      modMm + 0.005,
+      'F'
+    );
   }
 
   doc.setFont('helvetica', 'normal');
