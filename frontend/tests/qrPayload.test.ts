@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest';
+import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import {
   buildQrPayload,
   QR_ALPHANUMERIC_RE,
 } from '../src/lib/qrPayload';
 import { buildQrPixelBuffer, matrixFromQrData } from '../src/lib/qrEngine';
+
+function measureRawQrBits(qr: ReturnType<typeof QRCode.create>): number {
+  const bucket = qr.version <= 9 ? 0 : qr.version <= 26 ? 1 : 2;
+  let total = 0;
+  for (const seg of qr.segments) {
+    total += 4 + (seg.mode.ccBits[bucket] ?? 8) + seg.getBitsLength();
+  }
+  return total;
+}
 
 describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
   it('encodes own short links (/f/ and /p/) in uppercase alphanumeric mode cleanly inside Version 4 (33x33) at ECL M', () => {
@@ -81,5 +91,67 @@ describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
         errorCorrection: 'M',
       })
     ).toThrow(/non-alphanumeric/i);
+  });
+
+  it('Task 3 Measurement (Test A baseline vs Test B uppercase alphanumeric): logs comparison table and verifies reduced/equal version and bits', () => {
+    const samples = [
+      'https://captain-kashaf-center.worker-hub.workers.dev/f/fN8Bf8EdV',
+      'https://captain-kashaf-center.worker-hub.workers.dev/f/KbZBxfK3z',
+      'https://captain-kashaf-center.worker-hub.workers.dev/f/p9QvX2mK8',
+      'https://captain-kashaf-center.worker-hub.workers.dev/f/K8M2P9Q4X1Z',
+    ];
+
+    const rows: Array<{
+      sample: string;
+      beforeLen: number;
+      beforeMode: string;
+      beforeVersion: number;
+      beforeModules: number;
+      beforeBits: number;
+      afterLen: number;
+      afterMode: string;
+      afterVersion: number;
+      afterModules: number;
+      afterBits: number;
+    }> = [];
+
+    for (const url of samples) {
+      // Test A: Baseline exactly as the app encoded before (QRCode.create raw string at ECL M)
+      const beforeQr = QRCode.create(url, { errorCorrectionLevel: 'M' });
+      const beforeMode =
+        beforeQr.segments.length > 1 ? 'Mixed' : beforeQr.segments[0]?.mode.id ?? 'Byte';
+      const beforeBits = measureRawQrBits(beforeQr);
+
+      // Test B: After uppercase payload builder
+      const after = buildQrPayload(url, { errorCorrection: 'M' });
+
+      expect(after.mode).toBe('Alphanumeric');
+      expect(after.version).toBeLessThanOrEqual(beforeQr.version);
+      expect(after.moduleCount).toBeLessThanOrEqual(beforeQr.modules.size);
+      expect(after.totalBits).toBeLessThan(beforeBits);
+
+      rows.push({
+        sample: url.slice(-11),
+        beforeLen: url.length,
+        beforeMode,
+        beforeVersion: beforeQr.version,
+        beforeModules: beforeQr.modules.size,
+        beforeBits,
+        afterLen: after.payload.length,
+        afterMode: after.mode,
+        afterVersion: after.version,
+        afterModules: after.moduleCount,
+        afterBits: after.totalBits,
+      });
+    }
+
+    console.info('\n[Task 3 Before vs After Table]', JSON.stringify(rows, null, 2));
+    // First 3 legacy-style mixed links and 11-char ID all fit cleanly in Version 4 (33x33) vs baseline Version 5 (37x37)
+    for (const r of rows) {
+      expect(r.beforeVersion).toBe(5);
+      expect(r.beforeModules).toBe(37);
+      expect(r.afterVersion).toBe(4);
+      expect(r.afterModules).toBe(33);
+    }
   });
 });

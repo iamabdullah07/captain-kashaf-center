@@ -7,6 +7,7 @@ import {
   computeExportPngDimensions,
   computeWholePixelScale,
   evaluateQrContrast,
+  generateVerifiedQr,
   MIN_EXPORT_MODULE_PX,
   MIN_EXPORT_PNG_PX,
   verifyTransparentBufferOnLightBg,
@@ -157,5 +158,99 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
     });
     const decoded = jsQR(buf.data, buf.width, buf.height, { inversionAttempts: 'dontInvert' });
     expect(decoded?.data).toBe(check.text);
+  });
+
+  it('keeps ECL at M cleanly in generateVerifiedQr and fails loudly if verification canvas pixels are corrupted', () => {
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    const prevImageData = (globalThis as { ImageData?: unknown }).ImageData;
+
+    let corruptPixels = false;
+    (globalThis as { ImageData?: unknown }).ImageData = class {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    };
+    (globalThis as { document?: unknown }).document = {
+      createElement: () => {
+        let imgData: { data: Uint8ClampedArray; width: number; height: number } = {
+          data: new Uint8ClampedArray(0),
+          width: 0,
+          height: 0,
+        };
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            imageSmoothingEnabled: true,
+            putImageData: (d: { data: Uint8ClampedArray; width: number; height: number }) => {
+              imgData = d;
+              if (corruptPixels) {
+                imgData.data.fill(255);
+              }
+            },
+            getImageData: () => imgData,
+          }),
+          toDataURL: () => 'data:image/png;base64,AA==',
+        };
+        return canvas;
+      },
+    };
+
+    try {
+      // Valid run keeps requested ECL M (never escalated to H) and enforces >= 1000 px / >= 10 px/module
+      const ok = generateVerifiedQr({
+        shortUrl: 'https://captain-kashaf-center.worker-hub.workers.dev/f/K8M2P9Q4X1Z',
+        sizePx: 300,
+        errorCorrection: 'M',
+        fgColor: '#0A1832',
+        bgColor: '#FFFFFF',
+        safeMargin: true,
+      });
+      expect(ok.requestedEcl).toBe('M');
+      expect(ok.effectiveEcl).toBe('M');
+      expect(ok.autoAdjusted).toBe(false);
+      expect(ok.version).toBe(4);
+      expect(ok.moduleCount).toBe(33);
+      expect(ok.exportPngSizePx).toBeGreaterThanOrEqual(1000);
+      expect(ok.modulePx).toBeGreaterThanOrEqual(10);
+      expect(ok.payload).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/K8M2P9Q4X1Z');
+
+      // Low contrast (< 4:1, e.g. #505050 on #B4B4B4 = 3.89:1) warns cleanly without throwing when scannable
+      const lowContrastCheck = evaluateQrContrast('#505050', '#B4B4B4');
+      expect(lowContrastCheck.isWarning).toBe(true);
+      expect(lowContrastCheck.isBlocked).toBe(false);
+      const lowContrast = generateVerifiedQr({
+        shortUrl: 'https://captain-kashaf-center.worker-hub.workers.dev/f/K8M2P9Q4X1Z',
+        sizePx: 1000,
+        errorCorrection: 'M',
+        fgColor: '#505050',
+        bgColor: '#B4B4B4',
+        safeMargin: true,
+      });
+      expect(lowContrast.verified).toBe(true);
+
+      // Corrupted scan output fails loudly instead of silently returning verified: false
+      corruptPixels = true;
+      expect(() =>
+        generateVerifiedQr({
+          shortUrl: 'https://captain-kashaf-center.worker-hub.workers.dev/f/K8M2P9Q4X1Z',
+          sizePx: 1000,
+          errorCorrection: 'M',
+          fgColor: '#0A1832',
+          bgColor: '#FFFFFF',
+          safeMargin: true,
+        })
+      ).toThrow(/verification failed/i);
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else (globalThis as { document?: unknown }).document = prevDoc;
+      if (prevImageData === undefined) delete (globalThis as { ImageData?: unknown }).ImageData;
+      else (globalThis as { ImageData?: unknown }).ImageData = prevImageData;
+    }
   });
 });
