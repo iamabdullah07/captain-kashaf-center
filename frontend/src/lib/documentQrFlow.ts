@@ -13,7 +13,7 @@ import {
   type PdfInspectionResult,
   type PdfPlacement,
 } from './pdfEditor';
-import { generateVerifiedQr, type QrErrorCorrection } from './qrEngine';
+import { buildQrPayload, generateVerifiedQr, type QrErrorCorrection } from './qrEngine';
 
 export function buildConvertedPdfName(originalName: string): string {
   const clean = originalName.replace(/\.(pdf|docx?|PDF|DOCX?)$/, '') || 'document';
@@ -153,10 +153,11 @@ export interface GeneratedDocumentPdf {
   outputFilename: string;
   qrPngDataUrl: string;
   shortUrl: string;
+  qrPayload: string;
 }
 
 /**
- * Generates a verified QR encoding the ORIGINAL uploaded file's short link (`originalRecord.shortUrl`)
+ * Generates a verified QR encoding the ORIGINAL uploaded file's uppercased short link payload
  * and stamps it into a local copy of the PDF without performing any upload or short-ID reservation.
  * Produces a crisp PNG with a safe quiet margin by default (or tight margin if safeMargin is false).
  */
@@ -179,11 +180,13 @@ export async function generateDocumentWithOriginalQr(params: {
     ...deps,
   };
   const safeMargin = qrStyle?.safeMargin ?? true;
+  const ecl = qrStyle?.errorCorrection ?? 'M';
+  const builtPayload = buildQrPayload(originalRecord.shortUrl, { errorCorrection: ecl });
 
   const verifiedQr = resolvedDeps.buildQr({
-    shortUrl: originalRecord.shortUrl,
+    shortUrl: builtPayload.payload,
     sizePx: 1000,
-    errorCorrection: qrStyle?.errorCorrection ?? 'M',
+    errorCorrection: ecl,
     fgColor: qrStyle?.fgColor ?? '#0A1832',
     bgColor: qrStyle?.bgColor ?? '#FFFFFF',
     safeMargin,
@@ -208,5 +211,6 @@ export async function generateDocumentWithOriginalQr(params: {
     outputFilename: buildOutputPdfName(originalFilename),
     qrPngDataUrl: verifiedQr.pngDataUrl,
     shortUrl: originalRecord.shortUrl,
+    qrPayload: builtPayload.payload,
   };
 }

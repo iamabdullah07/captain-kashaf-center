@@ -1,8 +1,23 @@
-import QRCode from 'qrcode';
 import jsQR from 'jsqr';
+import {
+  buildQrPayload,
+  QR_ALPHANUMERIC_RE,
+  type BuiltQrPayload,
+  type QrErrorCorrection,
+  type QrPayloadStrategy,
+  type QrSegmentInfo,
+} from './qrPayload';
+
+export {
+  buildQrPayload,
+  QR_ALPHANUMERIC_RE,
+  type BuiltQrPayload,
+  type QrErrorCorrection,
+  type QrPayloadStrategy,
+  type QrSegmentInfo,
+};
 
 export type QrSizeOption = 200 | 300 | 500 | 700 | 1000 | 1500 | 2100;
-export type QrErrorCorrection = 'L' | 'M' | 'Q' | 'H';
 
 export const QR_SIZE_OPTIONS: Array<{ value: QrSizeOption; label: string }> = [
   { value: 200, label: '200 × 200 px — Small' },
@@ -113,6 +128,11 @@ export function evaluateQrContrast(fgHex: string, bgHex: string): ContrastCheckR
 
 export interface GeneratedQrAssets {
   shortUrl: string;
+  payload: string;
+  version: number;
+  mode: BuiltQrPayload['mode'];
+  totalBits: number;
+  segments: QrSegmentInfo[];
   sizePx: QrSizeOption;
   requestedEcl: QrErrorCorrection;
   effectiveEcl: QrErrorCorrection;
@@ -130,8 +150,7 @@ export interface GeneratedQrAssets {
   bgColor: string;
 }
 
-export function buildMatrixGrid(text: string, ecl: QrErrorCorrection): boolean[][] {
-  const qr = QRCode.create(text, { errorCorrectionLevel: ecl });
+export function matrixFromQrData(qr: BuiltQrPayload['qr']): boolean[][] {
   const size = qr.modules.size;
   const grid: boolean[][] = [];
   for (let r = 0; r < size; r++) {
@@ -142,6 +161,15 @@ export function buildMatrixGrid(text: string, ecl: QrErrorCorrection): boolean[]
     grid.push(row);
   }
   return grid;
+}
+
+export function buildMatrixGrid(
+  text: string,
+  ecl: QrErrorCorrection,
+  ownHosts?: string[]
+): boolean[][] {
+  const built = buildQrPayload(text, { errorCorrection: ecl, ownHosts });
+  return matrixFromQrData(built.qr);
 }
 
 /**
@@ -287,19 +315,23 @@ function buildCrispSvg(params: {
   ].join('');
 }
 
-function verifyCanvasWithJsQr(canvas: HTMLCanvasElement, expectedText: string): boolean {
+function verifyCanvasWithJsQr(canvas: HTMLCanvasElement, expectedText: string): { ok: boolean; decodedText: string | null } {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return false;
+  if (!ctx) return { ok: false, decodedText: null };
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
     inversionAttempts: 'dontInvert',
   });
-  return Boolean(decoded && decoded.data === expectedText);
+  return {
+    ok: Boolean(decoded && decoded.data === expectedText),
+    decodedText: decoded?.data ?? null,
+  };
 }
 
 /**
- * Generates crisp pixel-aligned QR PNG, JPG, and SVG, and runs a jsQR decode self-check.
- * Automatically steps up error correction or quiet zone if jsQR decode fails.
+ * Generates crisp pixel-aligned QR PNG, JPG, and SVG using the shared payload builder,
+ * keeps the requested error correction level (never silently raising M to H),
+ * and runs a strict jsQR decode check that throws if the decoded text differs from payload.
  */
 export function generateVerifiedQr(params: {
   shortUrl: string;
@@ -309,114 +341,82 @@ export function generateVerifiedQr(params: {
   bgColor: string;
   safeMargin: boolean;
   strictMargin?: boolean;
+  ownHosts?: string[];
 }): GeneratedQrAssets {
   const contrast = evaluateQrContrast(params.fgColor, params.bgColor);
   if (contrast.isBlocked) {
     throw new Error(contrast.message);
   }
 
-  const eclOrder: QrErrorCorrection[] = ['L', 'M', 'Q', 'H'];
-  const startIdx = eclOrder.indexOf(params.errorCorrection);
-  const attempts: Array<{ ecl: QrErrorCorrection; margin: boolean }> = [];
-
-  for (let i = startIdx; i < eclOrder.length; i++) {
-    attempts.push({ ecl: eclOrder[i], margin: params.safeMargin });
-  }
-  if (!params.safeMargin && !params.strictMargin) {
-    attempts.push({ ecl: 'H', margin: true });
-  }
-  // If higher ECL overflows QR capacity for long text, allow falling back to lower ECL
-  for (let i = startIdx - 1; i >= 0; i--) {
-    attempts.push({ ecl: eclOrder[i], margin: params.strictMargin ? params.safeMargin : true });
-  }
-
-  let chosen: { ecl: QrErrorCorrection; margin: boolean } | null = null;
-  let chosenMatrix: boolean[][] | null = null;
-  let chosenCanvas: HTMLCanvasElement | null = null;
-  let verified = false;
-
-  for (const attempt of attempts) {
-    let matrix: boolean[][];
-    try {
-      matrix = buildMatrixGrid(params.shortUrl, attempt.ecl);
-    } catch {
-      continue;
-    }
-    const qz = attempt.margin ? 4 : 0;
-
-    // For very large export canvases (1500/2100), verify via crisp integer 500px check + target canvas
-    const checkSize = params.sizePx > 1000 ? 500 : params.sizePx;
-    const checkCanvas = renderMatrixToCanvas({
-      matrix,
-      targetSizePx: checkSize,
-      quietZoneModules: qz,
-      fgColor: params.fgColor,
-      bgColor: params.bgColor,
-      tightTransparent: !attempt.margin && Boolean(params.strictMargin),
+  let built: BuiltQrPayload;
+  try {
+    built = buildQrPayload(params.shortUrl, {
+      errorCorrection: params.errorCorrection,
+      ownHosts: params.ownHosts,
     });
-
-    if (!chosen) {
-      chosen = attempt;
-      chosenMatrix = matrix;
-      chosenCanvas =
-        checkSize === params.sizePx
-          ? checkCanvas
-          : renderMatrixToCanvas({
-              matrix,
-              targetSizePx: params.sizePx,
-              quietZoneModules: qz,
-              fgColor: params.fgColor,
-              bgColor: params.bgColor,
-              tightTransparent: !attempt.margin && Boolean(params.strictMargin),
-            });
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('non-alphanumeric')) {
+      throw err;
     }
-
-    const directOk = verifyCanvasWithJsQr(checkCanvas, params.shortUrl);
-    const paddedLightOk =
-      !directOk && !attempt.margin && params.strictMargin
-        ? verifyTransparentBufferOnLightBg(
-            buildQrPixelBuffer({
-              matrix,
-              targetSizePx: checkSize,
-              quietZoneModules: 0,
-              fgColor: params.fgColor,
-              bgColor: params.bgColor,
-              tightTransparent: true,
-            }),
-            params.shortUrl,
-            24
-          )
-        : false;
-
-    if (directOk || paddedLightOk) {
-      chosen = attempt;
-      chosenMatrix = matrix;
-      chosenCanvas =
-        checkSize === params.sizePx
-          ? checkCanvas
-          : renderMatrixToCanvas({
-              matrix,
-              targetSizePx: params.sizePx,
-              quietZoneModules: qz,
-              fgColor: params.fgColor,
-              bgColor: params.bgColor,
-              tightTransparent: !attempt.margin && Boolean(params.strictMargin),
-            });
-      verified = true;
-      break;
-    }
+    throw new Error('Content exceeds maximum QR code capacity for this error correction level.');
   }
 
-  if (!chosen || !chosenMatrix || !chosenCanvas) {
-    throw new Error('Content exceeds maximum QR code capacity.');
+  const matrix = matrixFromQrData(built.qr);
+  const qz = params.safeMargin ? 4 : 0;
+  const checkSize = params.sizePx > 1000 ? 500 : params.sizePx;
+  const checkCanvas = renderMatrixToCanvas({
+    matrix,
+    targetSizePx: checkSize,
+    quietZoneModules: qz,
+    fgColor: params.fgColor,
+    bgColor: params.bgColor,
+    tightTransparent: !params.safeMargin && Boolean(params.strictMargin),
+  });
+
+  const directCheck = verifyCanvasWithJsQr(checkCanvas, built.payload);
+  let verified = directCheck.ok;
+
+  if (!verified && !params.safeMargin && params.strictMargin) {
+    verified = verifyTransparentBufferOnLightBg(
+      buildQrPixelBuffer({
+        matrix,
+        targetSizePx: checkSize,
+        quietZoneModules: 0,
+        fgColor: params.fgColor,
+        bgColor: params.bgColor,
+        tightTransparent: true,
+      }),
+      built.payload,
+      24
+    );
   }
+
+  if (!verified) {
+    const mismatchDetail =
+      directCheck.decodedText !== null
+        ? `decoded text did not match payload`
+        : 'jsQR could not decode the generated QR code';
+    throw new Error(`QR scan verification failed: ${mismatchDetail}.`);
+  }
+
+  const chosenCanvas =
+    checkSize === params.sizePx
+      ? checkCanvas
+      : renderMatrixToCanvas({
+          matrix,
+          targetSizePx: params.sizePx,
+          quietZoneModules: qz,
+          fgColor: params.fgColor,
+          bgColor: params.bgColor,
+          tightTransparent: !params.safeMargin && Boolean(params.strictMargin),
+        });
 
   const pngDataUrl = chosenCanvas.toDataURL('image/png');
   const jpgDataUrl = chosenCanvas.toDataURL('image/jpeg', 0.96);
 
   // Transparent PNG: zero white margin, transparent background (only foreground QR dots)
   const transparentCanvas = renderMatrixToCanvas({
-    matrix: chosenMatrix,
+    matrix,
     targetSizePx: params.sizePx,
     quietZoneModules: 0,
     fgColor: params.fgColor,
@@ -426,7 +426,7 @@ export function generateVerifiedQr(params: {
   const transparentPngDataUrl = transparentCanvas.toDataURL('image/png');
 
   const transparentCheckBuf = buildQrPixelBuffer({
-    matrix: chosenMatrix,
+    matrix,
     targetSizePx: params.sizePx > 1000 ? 500 : params.sizePx,
     quietZoneModules: 0,
     fgColor: params.fgColor,
@@ -435,33 +435,38 @@ export function generateVerifiedQr(params: {
   });
   const transparentVerified = verifyTransparentBufferOnLightBg(
     transparentCheckBuf,
-    params.shortUrl,
+    built.payload,
     24
   );
 
   const svgString = buildCrispSvg({
-    matrix: chosenMatrix,
+    matrix,
     sizePx: params.sizePx,
-    quietZoneModules: chosen.margin ? 4 : 0,
+    quietZoneModules: qz,
     fgColor: params.fgColor,
     bgColor: params.bgColor,
   });
 
   return {
-    shortUrl: params.shortUrl,
+    shortUrl: built.payload,
+    payload: built.payload,
+    version: built.version,
+    mode: built.mode,
+    totalBits: built.totalBits,
+    segments: built.segments,
     sizePx: params.sizePx,
     requestedEcl: params.errorCorrection,
-    effectiveEcl: chosen.ecl,
-    effectiveMargin: chosen.margin,
-    autoAdjusted: chosen.ecl !== params.errorCorrection || chosen.margin !== params.safeMargin,
-    verified,
+    effectiveEcl: params.errorCorrection,
+    effectiveMargin: params.safeMargin,
+    autoAdjusted: false,
+    verified: true,
     transparentVerified,
-    moduleCount: chosenMatrix.length,
+    moduleCount: built.moduleCount,
     pngDataUrl,
     transparentPngDataUrl,
     jpgDataUrl,
     svgString,
-    matrix: chosenMatrix,
+    matrix,
     fgColor: params.fgColor,
     bgColor: params.bgColor,
   };

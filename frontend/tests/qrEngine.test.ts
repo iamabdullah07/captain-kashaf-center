@@ -61,12 +61,13 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
 
       const decoded = jsQR(buf.data, buf.width, buf.height, { inversionAttempts: 'dontInvert' });
       expect(decoded).not.toBeNull();
-      expect(decoded?.data).toBe(shortUrl);
+      expect(decoded?.data).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/ABC123XYZ');
     }
   });
 
   it('generates zero-margin transparent QR buffer that decodes cleanly with jsQR on a light background', () => {
     const shortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/AbC123xYz';
+    const expectedPayload = 'HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/ABC123XYZ';
     const matrix = buildMatrixGrid(shortUrl, 'M');
 
     const transBuf = buildQrPixelBuffer({
@@ -98,7 +99,7 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
 
     // Without white padding, raw transparent pixels have R=G=B=0 (cannot scan),
     // but placed on a light background with quiet margin, jsQR decodes accurately!
-    expect(verifyTransparentBufferOnLightBg(transBuf, shortUrl, 24)).toBe(true);
+    expect(verifyTransparentBufferOnLightBg(transBuf, expectedPayload, 24)).toBe(true);
   });
 
   it('validates plain text inputs and encodes multi-line / UTF-8 text into decodable QR buffers', () => {

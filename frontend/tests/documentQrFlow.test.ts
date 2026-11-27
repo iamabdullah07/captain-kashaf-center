@@ -171,9 +171,10 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
     // Generate must NOT upload the finished PDF
     expect(uploadSpy).toHaveBeenCalledTimes(1);
 
-    // The QR inside the downloaded PDF must decode with jsQR to the originalId short link
+    // The QR inside the downloaded PDF must decode with jsQR to the uppercase alphanumeric payload
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
-    expect(decodedInPdf).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/A7k2Orig');
+    expect(decodedInPdf).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/A7K2ORIG');
+    expect(generated.qrPayload).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/A7K2ORIG');
     expect(generated.shortUrl).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/A7k2Orig');
     expect(generated.outputFilename).toBe('report.pdf');
 
@@ -268,9 +269,10 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
     expect(uploadSpy).toHaveBeenCalledTimes(1);
     expect(generated.outputFilename).toBe('letter.pdf');
 
-    // Embedded QR points directly to the stored converted PDF short link
+    // Embedded QR points directly to the uppercase alphanumeric short link payload
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
-    expect(decodedInPdf).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/ConvPdf9');
+    expect(decodedInPdf).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/CONVPDF9');
+    expect(generated.qrPayload).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/CONVPDF9');
     expect(await countPdfImages(generated.outputPdfBytes)).toBe(1);
   });
 
