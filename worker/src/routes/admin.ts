@@ -758,7 +758,7 @@ export function createAdminRoutes() {
 
     const placeholders = uniqueIds.map(() => '?').join(', ');
     const foundRes = await c.env.DB
-      .prepare(`SELECT id, r2_key, size_bytes, status FROM links_files WHERE id IN (${placeholders})`)
+      .prepare(`SELECT id, r2_key, size_bytes, status FROM links_files WHERE id COLLATE NOCASE IN (${placeholders})`)
       .bind(...uniqueIds)
       .all<Pick<LinkFileRow, 'id' | 'r2_key' | 'size_bytes' | 'status'>>();
 
@@ -809,10 +809,10 @@ export function createAdminRoutes() {
   });
 
   app.delete('/f/:id', async (c) => {
-    const id = c.req.param('id').trim();
+    const rawId = c.req.param('id').trim();
     const row = await c.env.DB
-      .prepare('SELECT id, r2_key, size_bytes, status FROM links_files WHERE id = ?')
-      .bind(id)
+      .prepare('SELECT id, r2_key, size_bytes, status FROM links_files WHERE id = ? COLLATE NOCASE')
+      .bind(rawId)
       .first<Pick<LinkFileRow, 'id' | 'r2_key' | 'size_bytes' | 'status'>>();
 
     if (!row) {
@@ -826,7 +826,7 @@ export function createAdminRoutes() {
     const stmts: D1PreparedStatement[] = [
       c.env.DB
         .prepare("UPDATE links_files SET status = 'removed', removed_reason = 'owner_delete' WHERE id = ?")
-        .bind(id),
+        .bind(row.id),
     ];
 
     const freed = row.status === 'active' && row.size_bytes > 0 ? row.size_bytes : 0;
@@ -843,13 +843,13 @@ export function createAdminRoutes() {
       const updatedStats = await getStorageStats(c.env.DB);
       await recordDailyStorageSnapshot(c.env.DB, updatedStats.total_bytes);
     }
-    await purgeShortLinkCache(new URL(c.req.url).origin, id);
+    await purgeShortLinkCache(new URL(c.req.url).origin, row.id);
 
-    return c.json({ ok: true, id });
+    return c.json({ ok: true, id: row.id });
   });
 
   app.post('/block/:id', async (c) => {
-    const id = c.req.param('id').trim();
+    const rawId = c.req.param('id').trim();
     let body: { action?: 'block' | 'unblock' } = {};
     try {
       body = await c.req.json();
@@ -858,8 +858,8 @@ export function createAdminRoutes() {
     }
 
     const row = await c.env.DB
-      .prepare('SELECT id, status, r2_key FROM links_files WHERE id = ?')
-      .bind(id)
+      .prepare('SELECT id, status, r2_key FROM links_files WHERE id = ? COLLATE NOCASE')
+      .bind(rawId)
       .first<Pick<LinkFileRow, 'id' | 'status' | 'r2_key'>>();
 
     if (!row) {
@@ -872,25 +872,25 @@ export function createAdminRoutes() {
       await c.env.DB.batch([
         c.env.DB
           .prepare("UPDATE links_files SET status = 'blocked', removed_reason = 'abuse_blocked' WHERE id = ?")
-          .bind(id),
+          .bind(row.id),
         c.env.DB
           .prepare(
             `UPDATE reports
              SET resolved = 1, status = 'resolved', updated_at = ?
-             WHERE file_id = ? AND status IN ('open', 'reviewing')`
+             WHERE file_id = ? COLLATE NOCASE AND status IN ('open', 'reviewing')`
           )
-          .bind(now, id),
+          .bind(now, row.id),
       ]);
-      await purgeShortLinkCache(new URL(c.req.url).origin, id);
-      return c.json({ ok: true, id, status: 'blocked' });
+      await purgeShortLinkCache(new URL(c.req.url).origin, row.id);
+      return c.json({ ok: true, id: row.id, status: 'blocked' });
     }
 
     await c.env.DB
       .prepare("UPDATE links_files SET status = 'active', removed_reason = NULL WHERE id = ?")
-      .bind(id)
+      .bind(row.id)
       .run();
-    await purgeShortLinkCache(new URL(c.req.url).origin, id);
-    return c.json({ ok: true, id, status: 'active' });
+    await purgeShortLinkCache(new URL(c.req.url).origin, row.id);
+    return c.json({ ok: true, id: row.id, status: 'active' });
   });
 
   app.get('/cleanup/preview', async (c) => {
@@ -946,7 +946,7 @@ export function createAdminRoutes() {
           `SELECT r.id, r.file_id, r.reason, r.time, r.resolved, r.status, r.notes, r.updated_at,
                   l.type, l.original_name, l.target_url, l.status AS item_status
            FROM reports r
-           LEFT JOIN links_files l ON l.id = r.file_id
+           LEFT JOIN links_files l ON l.id = r.file_id COLLATE NOCASE
            ${where}
            ORDER BY CASE WHEN r.status IN ('open', 'reviewing') THEN 0 ELSE 1 END ASC, r.time DESC
            LIMIT ? OFFSET ?`
@@ -1033,14 +1033,14 @@ export function createAdminRoutes() {
       stmts.push(
         c.env.DB
           .prepare(
-            "UPDATE links_files SET status = 'blocked', removed_reason = 'abuse_blocked' WHERE id = ?"
+            "UPDATE links_files SET status = 'blocked', removed_reason = 'abuse_blocked' WHERE id = ? COLLATE NOCASE"
           )
           .bind(existing.file_id)
       );
       await purgeShortLinkCache(originUrl, existing.file_id);
     } else if (takedownAction === 'delete') {
       const target = await c.env.DB
-        .prepare('SELECT id, r2_key, size_bytes, status FROM links_files WHERE id = ?')
+        .prepare('SELECT id, r2_key, size_bytes, status FROM links_files WHERE id = ? COLLATE NOCASE')
         .bind(existing.file_id)
         .first<Pick<LinkFileRow, 'id' | 'r2_key' | 'size_bytes' | 'status'>>();
       if (target) {
@@ -1077,7 +1077,7 @@ export function createAdminRoutes() {
         `SELECT r.id, r.file_id, r.reason, r.time, r.resolved, r.status, r.notes, r.updated_at,
                 l.type, l.original_name, l.target_url, l.status AS item_status
          FROM reports r
-         LEFT JOIN links_files l ON l.id = r.file_id
+         LEFT JOIN links_files l ON l.id = r.file_id COLLATE NOCASE
          WHERE r.id = ?`
       )
       .bind(id)

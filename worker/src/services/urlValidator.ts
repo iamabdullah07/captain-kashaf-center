@@ -4,7 +4,7 @@ const MAX_URL_LENGTH = 2048;
  * Validates public link URLs:
  * - Only http:// and https:// allowed (blocks javascript:, data:, file:, etc.)
  * - Max 2,048 characters
- * - Blocks self-referential /f/:id redirect loops pointing back to this Worker host
+ * - Blocks self-referential /f/:id or /p/:id redirect loops pointing back to this Worker host
  */
 export function validateTargetUrl(
   rawUrl: string,
@@ -37,7 +37,10 @@ export function validateTargetUrl(
   if (workerOrigin) {
     try {
       const selfUrl = new URL(workerOrigin);
-      if (parsed.hostname.toLowerCase() === selfUrl.hostname.toLowerCase() && parsed.pathname.startsWith('/f/')) {
+      if (
+        parsed.hostname.toLowerCase() === selfUrl.hostname.toLowerCase() &&
+        /^\/[fp](?:\/|$)/i.test(parsed.pathname)
+      ) {
         return { ok: false, error: 'Shortened links cannot point back to this QR service.' };
       }
     } catch {

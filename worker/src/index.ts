@@ -19,7 +19,7 @@ export function createApp() {
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
     c.header('Alt-Svc', 'clear');
-    if (!c.req.path.startsWith('/f/')) {
+    if (!/^\/[fp]\//i.test(c.req.path)) {
       c.header('X-Frame-Options', 'DENY');
     }
   });

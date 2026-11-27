@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import type { Env, ItemType, LinkFileRow } from '../types';
 import {
   constantTimeEqualStr,
+  DEFAULT_SHORT_ID_LENGTH,
   generateRandomToken,
   generateShortId,
   hmacSign,
@@ -125,16 +126,29 @@ async function runInBackground(c: Context<{ Bindings: Env }>, promise: Promise<u
 
 async function allocateUniqueId(db: D1Database, now = Date.now()): Promise<string> {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const candidate = generateShortId(9);
-    const exists = await db.prepare('SELECT 1 FROM links_files WHERE id = ?').bind(candidate).first();
+    const candidate = generateShortId(DEFAULT_SHORT_ID_LENGTH);
+    const exists = await db
+      .prepare('SELECT 1 FROM links_files WHERE id = ? COLLATE NOCASE')
+      .bind(candidate)
+      .first();
     if (exists) continue;
     const reserved = await db
-      .prepare('SELECT 1 FROM upload_reservations WHERE id = ? AND used_at IS NULL AND expires_at > ?')
+      .prepare(
+        'SELECT 1 FROM upload_reservations WHERE id = ? COLLATE NOCASE AND used_at IS NULL AND expires_at > ?'
+      )
       .bind(candidate, now)
       .first();
     if (!reserved) return candidate;
   }
-  return generateShortId(10);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = generateShortId(DEFAULT_SHORT_ID_LENGTH + 1);
+    const exists = await db
+      .prepare('SELECT 1 FROM links_files WHERE id = ? COLLATE NOCASE')
+      .bind(candidate)
+      .first();
+    if (!exists) return candidate;
+  }
+  return generateShortId(DEFAULT_SHORT_ID_LENGTH + 2);
 }
 
 async function verifySourceUploadTicket(params: {
@@ -146,7 +160,7 @@ async function verifySourceUploadTicket(params: {
   const { db, sourceId, deleteToken, now } = params;
   if (!sourceId || !deleteToken) return false;
   const row = await db
-    .prepare('SELECT delete_token_hash, status, created_at FROM links_files WHERE id = ?')
+    .prepare('SELECT delete_token_hash, status, created_at FROM links_files WHERE id = ? COLLATE NOCASE')
     .bind(sourceId)
     .first<Pick<LinkFileRow, 'delete_token_hash' | 'status' | 'created_at'>>();
   if (!row || row.status !== 'active') return false;
@@ -548,11 +562,14 @@ export function createPublicRoutes() {
     const convertedUploadTicket = (c.req.header('X-Converted-Upload-Ticket') ?? '').trim();
     let convertedTicketNonce: string | null = null;
 
+    let resolvedReservedId = reservedId;
     if (reservedId) {
       const reservation = await c.env.DB
-        .prepare('SELECT token_hash, expires_at, used_at FROM upload_reservations WHERE id = ?')
+        .prepare(
+          'SELECT id, token_hash, expires_at, used_at FROM upload_reservations WHERE id = ? COLLATE NOCASE'
+        )
         .bind(reservedId)
-        .first<{ token_hash: string; expires_at: number; used_at: number | null }>();
+        .first<{ id: string; token_hash: string; expires_at: number; used_at: number | null }>();
 
       const incomingHash = await sha256Hex(reserveToken);
       if (
@@ -566,13 +583,14 @@ export function createPublicRoutes() {
       }
 
       const existingFile = await c.env.DB
-        .prepare('SELECT 1 FROM links_files WHERE id = ?')
-        .bind(reservedId)
+        .prepare('SELECT 1 FROM links_files WHERE id = ? COLLATE NOCASE')
+        .bind(reservation.id)
         .first();
       if (existingFile) {
         if (restReader) await restReader.cancel().catch(() => {});
         return c.json({ error: 'Reserved ID is already taken.' }, 409);
       }
+      resolvedReservedId = reservation.id;
     } else if (convertedUploadTicket) {
       const secret = getConvertedTicketSecret(c.env);
       const checkedTicket =
@@ -657,13 +675,13 @@ export function createPublicRoutes() {
     if (reservedId) {
       const claim = await c.env.DB
         .prepare('UPDATE upload_reservations SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?')
-        .bind(now, reservedId, now)
+        .bind(now, resolvedReservedId, now)
         .run();
       if (!claim.meta.changes) {
         if (restReader) await restReader.cancel().catch(() => {});
         return c.json({ error: 'Upload reservation was already used or expired.' }, 409);
       }
-      id = reservedId;
+      id = resolvedReservedId;
     } else {
       if (convertedTicketNonce) {
         const ticketClaim = await c.env.DB
@@ -1087,19 +1105,20 @@ export function createPublicRoutes() {
     });
   });
 
-  // 3. Fast QR resolution route (GET /f/:id) + raw file route for Open in App / client-side preview
+  // 3. Fast QR resolution route (GET /f/:id, /p/:id, any case) + raw file route
   const handleServeQrItem = async (
     c: Context<{ Bindings: Env }>,
     isRawRoute: boolean
   ): Promise<Response> => {
-    const id = (c.req.param('id') ?? '').trim();
+    const rawId = (c.req.param('id') ?? '').trim();
+    const lookupKey = rawId.toUpperCase();
     const isGet = c.req.method.toUpperCase() === 'GET';
     const downloadMode = c.req.query('download') === '1';
     const rawMode = isRawRoute || c.req.query('raw') === '1';
     const rangeHeader = c.req.header('Range') ?? null;
-    const canonicalCacheUrl = new URL(`/f/${id}`, c.req.url).toString();
+    const canonicalCacheUrl = new URL(`/f/${lookupKey}`, c.req.url).toString();
 
-    // Edge cache check (only for bare GET /f/:id without Range, raw, or ?download=1)
+    // Edge cache check (only for bare GET /f/:id or /p/:id without Range, raw, or ?download=1)
     const cache = typeof caches !== 'undefined'
       ? (caches as unknown as { default: Cache }).default
       : null;
@@ -1107,14 +1126,14 @@ export function createPublicRoutes() {
     if (cache && isGet && !rangeHeader && !downloadMode && !rawMode) {
       const cached = await cache.match(canonicalCacheUrl);
       if (cached) {
-        await runInBackground(c, recordItemAccess(c.env.DB, id));
+        await runInBackground(c, recordItemAccess(c.env.DB, lookupKey));
         return cached;
       }
     }
 
     const row = await c.env.DB
-      .prepare('SELECT * FROM links_files WHERE id = ?')
-      .bind(id)
+      .prepare('SELECT * FROM links_files WHERE id = ? COLLATE NOCASE')
+      .bind(rawId)
       .first<LinkFileRow>();
 
     const appName = c.env.APP_NAME ?? 'Captain Kashaf Center';
@@ -1185,7 +1204,7 @@ export function createPublicRoutes() {
         runInBackground(c, cache.put(canonicalCacheUrl, response.clone()));
       }
       if (isGet) {
-        await runInBackground(c, recordItemAccess(c.env.DB, id, 'link'));
+        await runInBackground(c, recordItemAccess(c.env.DB, row.id, 'link'));
       }
       return response;
     }
@@ -1209,8 +1228,8 @@ export function createPublicRoutes() {
       const rawFilename = buildOfficeRawFilename(safeFilename, officeExt);
       const encodedRawName = encodeURIComponent(rawFilename);
       const origin = new URL(c.req.url).origin;
-      const rawPublicUrl = `${origin}/f/${id}/raw/${encodedRawName}`;
-      const downloadUrl = `/f/${id}/raw/${encodedRawName}?download=1`;
+      const rawPublicUrl = `${origin}/f/${row.id}/raw/${encodedRawName}`;
+      const downloadUrl = `/f/${row.id}/raw/${encodedRawName}?download=1`;
       const nonce = generateRandomToken(16);
 
       const html = renderOfficeViewerHtml({
@@ -1246,7 +1265,7 @@ export function createPublicRoutes() {
         runInBackground(c, cache.put(canonicalCacheUrl, response.clone()));
       }
       if (isGet) {
-        await runInBackground(c, recordItemAccess(c.env.DB, id, row.type));
+        await runInBackground(c, recordItemAccess(c.env.DB, row.id, row.type));
       }
       return response;
     }
@@ -1320,19 +1339,31 @@ export function createPublicRoutes() {
       runInBackground(c, cache.put(canonicalCacheUrl, response.clone()));
     }
     if (isGet && !isRawRoute) {
-      await runInBackground(c, recordItemAccess(c.env.DB, id, row.type));
+      await runInBackground(c, recordItemAccess(c.env.DB, row.id, row.type));
     }
 
     return response;
   };
 
-  app.get('/f/:id', (c) => handleServeQrItem(c, false));
-  app.get('/f/:id/raw', (c) => handleServeQrItem(c, true));
-  app.get('/f/:id/raw/:filename', (c) => handleServeQrItem(c, true));
+  for (const prefix of ['f', 'F', 'p', 'P']) {
+    app.get(`/${prefix}/:id`, (c) => handleServeQrItem(c, false));
+    app.get(`/${prefix}/:id/:sub`, (c) => {
+      if ((c.req.param('sub') ?? '').toLowerCase() !== 'raw') {
+        return c.notFound();
+      }
+      return handleServeQrItem(c, true);
+    });
+    app.get(`/${prefix}/:id/:sub/:filename`, (c) => {
+      if ((c.req.param('sub') ?? '').toLowerCase() !== 'raw') {
+        return c.notFound();
+      }
+      return handleServeQrItem(c, true);
+    });
+  }
 
-  // 4. Uploader self-delete using deleteToken
-  app.delete('/api/f/:id', async (c) => {
-    const id = (c.req.param('id') ?? '').trim();
+  // 4. Uploader self-delete using deleteToken (accepts /api/f/:id, /api/p/:id in any case)
+  const handleSelfDelete = async (c: Context<{ Bindings: Env }>) => {
+    const rawId = (c.req.param('id') ?? '').trim();
     let token = c.req.header('X-Delete-Token') ?? c.req.query('token') ?? '';
     if (!token) {
       try {
@@ -1348,8 +1379,8 @@ export function createPublicRoutes() {
     }
 
     const row = await c.env.DB
-      .prepare('SELECT * FROM links_files WHERE id = ?')
-      .bind(id)
+      .prepare('SELECT * FROM links_files WHERE id = ? COLLATE NOCASE')
+      .bind(rawId)
       .first<LinkFileRow>();
 
     if (!row) {
@@ -1371,7 +1402,7 @@ export function createPublicRoutes() {
     const statements: D1PreparedStatement[] = [
       c.env.DB
         .prepare("UPDATE links_files SET status = 'removed', removed_reason = 'uploader_delete' WHERE id = ?")
-        .bind(id),
+        .bind(row.id),
     ];
     if (row.size_bytes > 0) {
       statements.push(
@@ -1382,10 +1413,14 @@ export function createPublicRoutes() {
     }
 
     await c.env.DB.batch(statements);
-    await purgeShortLinkCache(new URL(c.req.url).origin, id);
+    await purgeShortLinkCache(new URL(c.req.url).origin, row.id);
 
-    return c.json({ ok: true, id, message: 'Deleted successfully.' });
-  });
+    return c.json({ ok: true, id: row.id, message: 'Deleted successfully.' });
+  };
+
+  for (const prefix of ['f', 'F', 'p', 'P']) {
+    app.delete(`/api/${prefix}/:id`, handleSelfDelete);
+  }
 
   // 5. Public abuse report
   app.post('/api/report', async (c) => {
@@ -1414,7 +1449,7 @@ export function createPublicRoutes() {
     }
 
     let fileId = rawRef;
-    const match = rawRef.match(/\/f\/([A-Za-z0-9_-]{4,20})/);
+    const match = rawRef.match(/\/[fp]\/([A-Za-z0-9_-]{4,20})/i);
     if (match) {
       fileId = match[1];
     }
@@ -1423,10 +1458,16 @@ export function createPublicRoutes() {
       return c.json({ error: 'Could not extract a valid QR short ID.' }, 400);
     }
 
+    const existing = await c.env.DB
+      .prepare('SELECT id FROM links_files WHERE id = ? COLLATE NOCASE')
+      .bind(fileId)
+      .first<{ id: string }>();
+    const canonicalFileId = existing?.id ?? fileId;
+
     const now = Date.now();
     await c.env.DB
       .prepare("INSERT INTO reports (file_id, reason, time, resolved, status, updated_at) VALUES (?, ?, ?, 0, 'open', ?)")
-      .bind(fileId, reason, now, now)
+      .bind(canonicalFileId, reason, now, now)
       .run();
 
     return c.json({ ok: true, message: 'Thank you. Your report has been logged for owner review.' }, 201);

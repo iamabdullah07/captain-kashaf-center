@@ -1,17 +1,26 @@
-const ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+export const SHORT_ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+export const DEFAULT_SHORT_ID_LENGTH = 11;
+export const SHORT_ID_ENTROPY_BITS =
+  DEFAULT_SHORT_ID_LENGTH * Math.log2(SHORT_ID_ALPHABET.length);
+
 const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const PBKDF2_ITERATIONS = 100_000;
 
-/** Generate a cryptographically random URL-safe short ID (default 9 chars). */
-export function generateShortId(length = 9): string {
-  const bytes = new Uint8Array(length * 2);
+/**
+ * Generate a cryptographically random uppercase alphanumeric short ID (default 11 chars).
+ * Uses A-Z0-9 (36 chars) with unbiased rejection sampling (256 -> multiple of 36 = 252).
+ * 11 chars provides ~56.87 bits of entropy (exceeding the legacy 9-char Base57 entropy of ~52.50 bits).
+ */
+export function generateShortId(length = DEFAULT_SHORT_ID_LENGTH): string {
+  const targetLen = Math.max(1, Math.floor(length));
+  const maxUnbiasedByte = Math.floor(256 / SHORT_ID_ALPHABET.length) * SHORT_ID_ALPHABET.length; // 252
+  const bytes = new Uint8Array(targetLen * 2);
   let out = '';
-  while (out.length < length) {
+  while (out.length < targetLen) {
     crypto.getRandomValues(bytes);
-    for (let i = 0; i < bytes.length && out.length < length; i++) {
-      // Rejection sampling to avoid modulo bias (256 -> multiple of 58 = 232)
-      if (bytes[i] < 232) {
-        out += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
+    for (let i = 0; i < bytes.length && out.length < targetLen; i++) {
+      if (bytes[i] < maxUnbiasedByte) {
+        out += SHORT_ID_ALPHABET[bytes[i] % SHORT_ID_ALPHABET.length];
       }
     }
   }

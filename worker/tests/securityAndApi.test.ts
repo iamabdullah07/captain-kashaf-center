@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/index';
+import {
+  DEFAULT_SHORT_ID_LENGTH,
+  generateShortId,
+  SHORT_ID_ALPHABET,
+  SHORT_ID_ENTROPY_BITS,
+} from '../src/services/cryptoUtils';
 import { getUploadRateLimitConfig, UPLOAD_RATE_LIMIT_CONFIG } from '../src/services/rateLimit';
 import { createTestEnv } from './helpers/mockCloudflare';
 
@@ -1442,5 +1448,116 @@ describe('Public API & Security Verification (Part D7)', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('generates 11-char A-Z0-9 short IDs (>= legacy entropy, 100k unique samples) and resolves all cases & prefixes', async () => {
+    expect(SHORT_ID_ALPHABET).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789');
+    expect(DEFAULT_SHORT_ID_LENGTH).toBe(11);
+    const legacyEntropyBits = 9 * Math.log2(57);
+    expect(SHORT_ID_ENTROPY_BITS).toBeGreaterThanOrEqual(legacyEntropyBits);
+
+    const seen = new Set<string>();
+    const re = /^[A-Z0-9]{11}$/;
+    for (let i = 0; i < 100_000; i++) {
+      const id = generateShortId();
+      expect(re.test(id)).toBe(true);
+      seen.add(id);
+    }
+    expect(seen.size).toBe(100_000);
+
+    const app = createApp();
+    const env = createTestEnv();
+
+    // Self-loop validation also blocks /F/ and /p/
+    for (const loopUrl of ['https://worker.local/F/ABC123', 'https://worker.local/p/AbC123']) {
+      const blocked = await app.request(
+        'https://worker.local/api/link',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: loopUrl }),
+        },
+        env
+      );
+      expect(blocked.status).toBe(400);
+    }
+
+    // New short link ID uses [A-Z0-9]{11} and resolves via /f/, /F/, /p/, /P/ and mixed IDs
+    const createRes = await app.request(
+      'https://worker.local/api/link',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'https://example.com/upper-target' }),
+      },
+      env
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: string; deleteToken: string };
+    expect(created.id).toMatch(/^[A-Z0-9]{11}$/);
+
+    const variants = [
+      `/f/${created.id}`,
+      `/F/${created.id}`,
+      `/f/${created.id.toLowerCase()}`,
+      `/p/${created.id.toLowerCase()}`,
+      `/P/${created.id}`,
+    ];
+    for (const path of variants) {
+      const res = await app.request(`https://worker.local${path}`, {}, env);
+      expect(res.status).toBe(302);
+      expect(res.headers.get('Location')).toBe('https://example.com/upper-target');
+    }
+
+    // Legacy mixed-case ID still works across lower/upper/mixed prefixes & IDs + /raw
+    await env.FILES.put('document/legacy-doc.pdf', PDF_BYTES, {
+      httpMetadata: { contentType: 'application/pdf' },
+    });
+    await env.DB
+      .prepare(
+        `INSERT INTO links_files (
+          id, type, original_name, mime_type, size_bytes, r2_key, target_url,
+          created_at, delete_token_hash, status, removed_reason
+        ) VALUES ('fN8Bf8EdV', 'document', 'legacy.pdf', 'application/pdf', ?, 'document/legacy-doc.pdf', NULL, ?, NULL, 'active', NULL)`
+      )
+      .bind(PDF_BYTES.byteLength, Date.now())
+      .run();
+
+    for (const legacyPath of [
+      '/f/fN8Bf8EdV',
+      '/F/FN8BF8EDV',
+      '/f/fn8bf8edv',
+      '/p/fN8Bf8EdV',
+      '/P/FN8BF8EDV',
+      '/F/FN8BF8EDV/RAW',
+      '/P/fn8bf8edv/raw/legacy.pdf',
+    ]) {
+      const res = await app.request(`https://worker.local${legacyPath}`, {}, env);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Type')).toBe('application/pdf');
+    }
+
+    // Unique index prevents case-insensitive collision on D1
+    await expect(
+      env.DB
+        .prepare(
+          `INSERT INTO links_files (
+            id, type, original_name, mime_type, size_bytes, r2_key, target_url,
+            created_at, delete_token_hash, status, removed_reason
+          ) VALUES ('FN8BF8EDV', 'link', NULL, NULL, 0, NULL, 'https://example.com', ?, NULL, 'active', NULL)`
+        )
+        .bind(Date.now())
+        .run()
+    ).rejects.toThrow();
+
+    // Case-insensitive uploader self-delete (/api/F/:lowerId)
+    const delRes = await app.request(
+      `https://worker.local/api/F/${created.id.toLowerCase()}`,
+      { method: 'DELETE', headers: { 'X-Delete-Token': created.deleteToken } },
+      env
+    );
+    expect(delRes.status).toBe(200);
+    const afterDel = await app.request(`https://worker.local/F/${created.id}`, {}, env);
+    expect(afterDel.status).toBe(410);
   });
 });

@@ -38,7 +38,7 @@ export async function recordItemAccess(
     .prepare(
       `UPDATE links_files
        SET access_count = access_count + 1, last_accessed_at = ?
-       WHERE id = ? AND status = 'active'
+       WHERE id = ? COLLATE NOCASE AND status = 'active'
        RETURNING type`
     )
     .bind(now, id)

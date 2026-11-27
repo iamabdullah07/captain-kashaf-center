@@ -173,8 +173,12 @@ export async function purgeShortLinkCache(originUrl: string | undefined, id: str
   if (!originUrl || typeof caches === 'undefined') return;
   try {
     const cache = (caches as unknown as { default: Cache }).default;
-    const url = new URL(`/f/${id}`, originUrl).toString();
-    await cache.delete(url);
+    const upperUrl = new URL(`/f/${id.toUpperCase()}`, originUrl).toString();
+    const rawUrl = new URL(`/f/${id}`, originUrl).toString();
+    await cache.delete(upperUrl);
+    if (rawUrl !== upperUrl) {
+      await cache.delete(rawUrl);
+    }
   } catch {
     // Ignore cache delete errors in test/local environments
   }
