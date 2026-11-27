@@ -574,7 +574,6 @@ export function DocumentQrEditor() {
         qrPngDataUrl={generatedQrDataUrl}
         qrModuleCount={qrModuleCount}
         documentName={selectedFile?.name || 'Place the QR on your PDF'}
-        sourceFileName={selectedFile?.name}
         sourceKindLabel={sourceKind === 'word' ? 'Converted from Word' : null}
         safeMargin={safeMargin}
         onSafeMarginChange={setSafeMargin}

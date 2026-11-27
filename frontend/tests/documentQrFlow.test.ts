@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deflateSync } from 'node:zlib';
 import jsQR from 'jsqr';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import type { CreatedQrRecord } from '../src/lib/api';
 import {
@@ -101,6 +102,21 @@ async function decodeEmbeddedQrFromPdfBytes(pdfBytes: Uint8Array): Promise<strin
     inversionAttempts: 'dontInvert',
   });
   return decoded ? decoded.data : null;
+}
+
+async function extractPdfPage1Text(pdfBytes: Uint8Array): Promise<string> {
+  const doc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+  try {
+    const page = await doc.getPage(1);
+    const content = await page.getTextContent();
+    const text = content.items
+      .map((item) => ('str' in item ? item.str : ''))
+      .join(' ');
+    page.cleanup();
+    return text;
+  } finally {
+    await doc.loadingTask.destroy();
+  }
 }
 
 async function makeCleanPdfBytes(label = 'Clean Document'): Promise<Uint8Array> {
@@ -262,7 +278,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
     expect(await countPdfImages(generated.outputPdfBytes)).toBe(0);
   });
 
-  it('preserves exact download filenames (no with-qr suffix) and forwards safeMargin=false with strictMargin', async () => {
+  it('preserves exact download filenames (no with-qr suffix), omits PDF QR filename labels, and forwards safeMargin=false with strictMargin', async () => {
     expect(buildOutputPdfName('$RA1IY0T.pdf')).toBe('$RA1IY0T.pdf');
     expect(buildOutputPdfName('$RA1IY0T-with-qr.pdf')).toBe('$RA1IY0T-with-qr.pdf');
     expect(buildOutputPdfName('سائق محمد - ABC 123.pdf')).toBe('سائق محمد - ABC 123.pdf');
@@ -309,6 +325,25 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
 
     expect(result.outputFilename).toBe('$RA1IY0T - سائق محمد.pdf');
     expect(seenBuildArgs).toEqual([{ safeMargin: false, strictMargin: true }]);
-    expect(seenLabels).toEqual(['$RA1IY0T - سائق محمد']);
+    expect(seenLabels).toEqual([undefined]);
+
+    // Real embed check: filename must NOT be stamped below the QR in the generated PDF
+    const stampedResult = await generateDocumentWithOriginalQr({
+      workingPdfBytes: pdfBytes,
+      originalRecord: {
+        ...record,
+        originalName: 'M.  NAJAM  3330.pdf',
+      },
+      originalFilename: 'M.  NAJAM  3330.pdf',
+      placements: [p1],
+      deps: { buildQr: nodeBuildVerifiedQr },
+    });
+
+    expect(stampedResult.outputFilename).toBe('M.  NAJAM  3330.pdf');
+    expect(await countPdfImages(stampedResult.outputPdfBytes)).toBe(0);
+    const page1Text = await extractPdfPage1Text(stampedResult.outputPdfBytes);
+    expect(page1Text).toContain('Waybill');
+    expect(page1Text).not.toContain('NAJAM');
+    expect(page1Text).not.toContain('3330');
   });
 });

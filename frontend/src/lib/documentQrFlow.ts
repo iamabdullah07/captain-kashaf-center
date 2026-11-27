@@ -8,7 +8,6 @@ import { EDITABLE_DOC_RULES, type EditableDocKind } from './fileCheck';
 import {
   dataUrlToUint8Array,
   embedQrIntoPdf,
-  formatQrPdfLabel,
   inspectPdfForEditing,
   type PdfInspectionResult,
   type PdfPlacement,
@@ -206,7 +205,6 @@ export async function generateDocumentWithOriginalQr(params: {
 
   const qrMatrix = verifiedQr.matrix ?? matrixFromQrData(builtPayload.qr);
   const qrPngBytes = dataUrlToUint8Array(verifiedQr.pngDataUrl);
-  const labelText = formatQrPdfLabel(originalFilename);
   const outputPdfBytes = await resolvedDeps.embedQr({
     pdfBytes: workingPdfBytes,
     qrPngBytes,
@@ -217,7 +215,6 @@ export async function generateDocumentWithOriginalQr(params: {
       bgColor,
     },
     placements,
-    labelText: labelText || undefined,
   });
 
   return {
