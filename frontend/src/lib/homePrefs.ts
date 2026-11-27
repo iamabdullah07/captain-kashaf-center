@@ -171,12 +171,12 @@ const VALID_ANCHORS = new Set<QrPlacementAnchor>([
   'bottom-right',
 ]);
 
-/** Top-right default placement */
+/** Top-right default placement (2.5 cm square on A4 portrait) */
 export const DEFAULT_QR_PLACEMENT_PREFS: QrPlacementPrefs = {
-  xFrac: 0.78,
-  yFrac: 0.03,
-  wFrac: 0.18,
-  hFrac: 0.127,
+  xFrac: 0.8474,
+  yFrac: 0.0238,
+  wFrac: 0.119,
+  hFrac: 0.0842,
   anchor: 'top-right',
   referenceWidthPt: 595.28,
   referenceHeightPt: 841.89,

@@ -70,6 +70,7 @@ export function DocumentQrEditor() {
   const [safeMargin, setSafeMargin] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [generatedQrDataUrl, setGeneratedQrDataUrl] = useState<string | null>(null);
+  const [qrModuleCount, setQrModuleCount] = useState<number>(33);
   const [savedPdfReady, setSavedPdfReady] = useState(false);
   const [finalPdfUrl, setFinalPdfUrl] = useState<string | null>(null);
   const [finalPdfFilename, setFinalPdfFilename] = useState('document.pdf');
@@ -194,6 +195,7 @@ export function DocumentQrEditor() {
         setInspection(prepared.inspection);
         setSourceKind(kind);
         setGeneratedQrDataUrl(verifiedQr.pngDataUrl);
+        setQrModuleCount(verifiedQr.moduleCount);
       } catch (err) {
         if (uploadedRecordToCleanup) {
           void deleteUploadedItem(
@@ -228,6 +230,7 @@ export function DocumentQrEditor() {
         strictMargin: true,
       });
       setGeneratedQrDataUrl(updated.pngDataUrl);
+      setQrModuleCount(updated.moduleCount);
     } catch {
       // Keep current preview if regeneration fails
     }
@@ -569,6 +572,7 @@ export function DocumentQrEditor() {
         pdfDocument={pdfDocument!}
         inspection={inspection!}
         qrPngDataUrl={generatedQrDataUrl}
+        qrModuleCount={qrModuleCount}
         documentName={selectedFile?.name || 'Place the QR on your PDF'}
         sourceFileName={selectedFile?.name}
         sourceKindLabel={sourceKind === 'word' ? 'Converted from Word' : null}

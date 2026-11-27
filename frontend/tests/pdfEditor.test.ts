@@ -6,12 +6,15 @@ import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   clampSquarePlacement,
   computeClampedCanvasBackingScale,
+  computePrintedModuleSizeMm,
   computeQrLabelLayout,
   copyPlacementOntoTargetPage,
   copyPlacementToAllDocumentPages,
   copyPlacementToPage,
   createDefaultPage1Placement,
   createPlacementFromPrefs,
+  DEFAULT_MIN_MODULE_MM,
+  DEFAULT_QR_PRINT_CM,
   embedQrIntoPdf,
   formatQrPdfLabel,
   getMinQrPrintPt,
@@ -21,12 +24,24 @@ import {
   isRgbaRegionDark,
   MAX_CANVAS_AREA_PX,
   MAX_CANVAS_SIDE_PX,
+  MIN_QR_PRINT_CM,
   placementToPdfDrawOptions,
+  PT_PER_CM,
   toggleQrOnPage,
   viewportRectToNormalizedPlacement,
   type PdfPlacement,
 } from '../src/lib/pdfEditor';
-import { buildMatrixGrid, buildQrPixelBuffer } from '../src/lib/qrEngine';
+import {
+  buildCrispSvg,
+  buildMatrixGrid,
+  buildQrPayload,
+  buildQrPixelBuffer,
+  matrixFromQrData,
+} from '../src/lib/qrEngine';
+import {
+  rasterizeSinglePathQrSvgToRgba,
+  renderPdfPageViaPdfJsToRgba,
+} from './helpers/pdfJsRasterizer';
 
 function crc32(buf: Uint8Array): number {
   let c = 0xffffffff;
@@ -369,11 +384,11 @@ describe('PDF Editor Geometry, Coordinates, Security & Deduplication', () => {
     expect(cssW * scale * (cssH * scale)).toBeLessThanOrEqual(MAX_CANVAS_AREA_PX + 100);
   });
 
-  it('verifies generated QR PNG embedded into PDF decodes back to the original short URL', async () => {
+  it('verifies generated QR PNG embedded into PDF decodes back to the uppercase short link payload', async () => {
     const originalShortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/OrigUrl99';
     const qr = makeSampleQrPng(originalShortUrl);
     const decoded = jsQR(qr.rgba, qr.width, qr.height, { inversionAttempts: 'dontInvert' });
-    expect(decoded?.data).toBe(originalShortUrl);
+    expect(decoded?.data).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/ORIGURL99');
 
     const doc = await PDFDocument.create();
     doc.addPage([595.28, 841.89]);
@@ -396,7 +411,7 @@ describe('PDF Editor Geometry, Coordinates, Security & Deduplication', () => {
     const originalShortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/OrigDoc01';
     const qr = makeSampleQrPng(originalShortUrl);
     const decoded = jsQR(qr.rgba, qr.width, qr.height, { inversionAttempts: 'dontInvert' });
-    expect(decoded?.data).toBe(originalShortUrl);
+    expect(decoded?.data).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/ORIGDOC01');
 
     const doc = await PDFDocument.create();
     doc.addPage([595.28, 841.89]);
@@ -972,4 +987,133 @@ describe('Multi-Page Toggles, Copy Actions, Saved Placement Reuse & Small-Page C
     // 1 QR PNG + 1 Label PNG
     expect(imageCount).toBe(2);
   });
+
+  it('stamps vector QR paths at 2.0, 2.5, and 3.0 cm and across rotated/cropped PDFs, decoding at 300 DPI via pdf.js and rasterized SVG', async () => {
+    expect(MIN_QR_PRINT_CM).toBe(0.5);
+    expect(DEFAULT_QR_PRINT_CM).toBe(2.5);
+    expect(DEFAULT_MIN_MODULE_MM).toBe(0.4);
+
+    // Module size check: qrSizeMm / (modules + 8)
+    const modMmAt25 = computePrintedModuleSizeMm(2.5, 33, 4);
+    expect(modMmAt25).toBeCloseTo(25 / 41, 4); // ~0.61 mm >= 0.4 mm
+    const modMmAt05 = computePrintedModuleSizeMm(0.5, 33, 4);
+    expect(modMmAt05).toBeCloseTo(5 / 41, 4); // ~0.12 mm < 0.4 mm (triggers warning without blocking)
+
+    const rawUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/K8M2P9Q4X1Z';
+    const built = buildQrPayload(rawUrl, { errorCorrection: 'M' });
+    const matrix = matrixFromQrData(built.qr);
+    expect(built.version).toBe(4);
+    expect(built.moduleCount).toBe(33);
+
+    // SVG rasterization decode round-trip
+    const svg = buildCrispSvg({
+      matrix,
+      sizePx: 1025,
+      quietZoneModules: 4,
+      fgColor: '#0A1832',
+      bgColor: '#FFFFFF',
+    });
+    const svgRgba = rasterizeSinglePathQrSvgToRgba(svg, 12);
+    const decodedSvg = jsQR(svgRgba.data, svgRgba.width, svgRgba.height, {
+      inversionAttempts: 'dontInvert',
+    });
+    expect(decodedSvg?.data).toBe(built.payload);
+
+    // Vector PDF at 2.0 cm, 2.5 cm (default), and 3.0 cm decoded at 300 DPI via pdfjs-dist
+    for (const targetCm of [2.0, 2.5, 3.0]) {
+      const doc = await PDFDocument.create();
+      doc.addPage([595.28, 841.89]);
+      const pdfBytes = new Uint8Array(await doc.save());
+      const geom = (await inspectPdfForEditing(pdfBytes)).pages[0];
+
+      const wFrac = (targetCm * PT_PER_CM) / geom.displayedWidthPt;
+      const hFrac = (targetCm * PT_PER_CM) / geom.displayedHeightPt;
+      const placement: PdfPlacement = {
+        id: `vec-${targetCm}`,
+        pageIndex: 0,
+        x: 0.72,
+        y: 0.05,
+        w: wFrac,
+        h: hFrac,
+      };
+
+      const stamped = await embedQrIntoPdf({
+        pdfBytes,
+        qrVector: {
+          matrix,
+          quietZoneModules: 4,
+          fgColor: '#0A1832',
+          bgColor: '#FFFFFF',
+        },
+        placements: [placement],
+      });
+
+      // Zero raster images used for QR
+      const reloaded = await PDFDocument.load(stamped);
+      let imageCount = 0;
+      for (const [, obj] of reloaded.context.enumerateIndirectObjects()) {
+        if (obj instanceof PDFStream && obj.dict.lookup(PDFName.of('Subtype')) === PDFName.of('Image')) {
+          imageCount++;
+        }
+      }
+      expect(imageCount).toBe(0);
+
+      const rendered = await renderPdfPageViaPdfJsToRgba({
+        pdfBytes: stamped,
+        pageNumber: 1,
+        dpi: 300,
+      });
+      const decoded = jsQR(rendered.data, rendered.width, rendered.height, {
+        inversionAttempts: 'dontInvert',
+      });
+      expect(decoded?.data).toBe(built.payload);
+    }
+
+    // Rotated (0, 90, 180, 270) + cropped (/CropBox) + /UserUnit=2 PDF fixtures decoded at 300 DPI via pdfjs-dist
+    for (const rot of [0, 90, 180, 270] as const) {
+      const doc = await PDFDocument.create();
+      const page = doc.addPage([280, 320]);
+      page.setCropBox(20, 30, 180, 220);
+      page.setRotation(degrees(rot));
+      page.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
+
+      const pdfBytes = new Uint8Array(await doc.save());
+      const geom = (await inspectPdfForEditing(pdfBytes)).pages[0];
+      const def = createDefaultPage1Placement(geom, `rot-vec-${rot}`);
+      expect(getPlacementPrintCm(def, geom).widthCm).toBeCloseTo(2.5, 1);
+
+      // Stamp at 3.0 cm physical on this rotated/cropped/UserUnit=2 page
+      const sidePt = 3.0 * PT_PER_CM;
+      const stamped = await embedQrIntoPdf({
+        pdfBytes,
+        qrVector: {
+          matrix,
+          quietZoneModules: 4,
+          fgColor: '#0A1832',
+          bgColor: '#FFFFFF',
+        },
+        placements: [
+          {
+            id: `rot-vec-${rot}`,
+            pageIndex: 0,
+            x: 0.15,
+            y: 0.15,
+            w: sidePt / geom.displayedWidthPt,
+            h: sidePt / geom.displayedHeightPt,
+          },
+        ],
+      });
+
+      const rendered = await renderPdfPageViaPdfJsToRgba({
+        pdfBytes: stamped,
+        pageNumber: 1,
+        dpi: 300,
+        userUnit: geom.userUnit,
+      });
+      const decoded = jsQR(rendered.data, rendered.width, rendered.height, {
+        inversionAttempts: 'dontInvert',
+      });
+      expect(decoded?.data).toBe(built.payload);
+    }
+  }, 20_000);
 });

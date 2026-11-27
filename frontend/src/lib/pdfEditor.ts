@@ -1,21 +1,44 @@
 import {
+  concatTransformationMatrix,
   degrees,
   EncryptedPDFError,
+  fill,
   PDFArray,
   PDFDict,
   PDFDocument,
   type PDFImage,
   PDFName,
   PDFNumber,
+  type PDFPage,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
   rgb,
+  setFillingRgbColor,
   StandardFonts,
 } from 'pdf-lib';
+import { collectMergedHorizontalRuns } from './qrEngine';
 
 export const PT_PER_CM = 72 / 2.54;
 export const MIN_QR_PRINT_CM = 0.5;
+export const DEFAULT_QR_PRINT_CM = 2.5;
 export const SMALL_QR_WARNING_CM = 1.5;
+export const DEFAULT_MIN_MODULE_MM = 0.4;
 export const MAX_CANVAS_SIDE_PX = 4096;
 export const MAX_CANVAS_AREA_PX = 16_000_000;
+
+/**
+ * Computes physical printed module width/height in millimeters given printed QR box size in cm
+ * and module count (including 4-module quiet zone on all sides by default).
+ */
+export function computePrintedModuleSizeMm(
+  qrSizeCm: number,
+  moduleCount: number,
+  quietZoneModules = 4
+): number {
+  const totalModules = Math.max(1, moduleCount + Math.max(0, quietZoneModules) * 2);
+  return (qrSizeCm * 10) / totalModules;
+}
 
 export type PdfRotationAngle = 0 | 90 | 180 | 270;
 
@@ -263,7 +286,7 @@ export function createDefaultPage1Placement(
 ): PdfPlacement {
   const minPt = getMinQrPrintPt(pageGeom);
   const maxPt = getMaxQrPrintPt(pageGeom);
-  const targetPt = Math.min(maxPt * 0.45, Math.max(minPt, 3.4 * PT_PER_CM));
+  const targetPt = Math.min(maxPt * 0.45, Math.max(minPt, DEFAULT_QR_PRINT_CM * PT_PER_CM));
   const marginPt = Math.min(20, maxPt * 0.06);
 
   const w = targetPt / pageGeom.displayedWidthPt;
@@ -983,29 +1006,123 @@ function isWinAnsiPrintable(text: string): boolean {
   return /^[\x20-\x7E\xA0-\xFF\r\n]*$/.test(text);
 }
 
+export interface QrVectorStampSpec {
+  matrix: boolean[][];
+  quietZoneModules: number;
+  fgColor?: string;
+  bgColor?: string | null;
+}
+
+function parseHexColorRgb01(hex: string | null | undefined): [number, number, number] | null {
+  if (!hex) return null;
+  const match = hex.trim().match(/^#([0-9a-fA-F]{6})$/);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 16);
+  return [((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
+}
+
+function drawVectorQrOnPage(params: {
+  page: PDFPage;
+  drawOpts: PdfDrawPlacement;
+  spec: QrVectorStampSpec;
+}): void {
+  const { page, drawOpts, spec } = params;
+  const n = spec.matrix.length;
+  if (n <= 0) return;
+
+  const qz = Math.max(0, Math.floor(spec.quietZoneModules));
+  const total = n + qz * 2;
+  const sx = drawOpts.width / total;
+  const sy = drawOpts.height / total;
+
+  let a = sx;
+  let b = 0;
+  let c = 0;
+  let d = sy;
+  switch (drawOpts.rotateDegrees) {
+    case 90:
+      a = 0;
+      b = sx;
+      c = -sy;
+      d = 0;
+      break;
+    case 180:
+      a = -sx;
+      b = 0;
+      c = 0;
+      d = -sy;
+      break;
+    case 270:
+      a = 0;
+      b = -sx;
+      c = sy;
+      d = 0;
+      break;
+    case 0:
+    default:
+      break;
+  }
+
+  const ops = [
+    pushGraphicsState(),
+    concatTransformationMatrix(a, b, c, d, drawOpts.x, drawOpts.y),
+  ];
+
+  const bgRgb = parseHexColorRgb01(spec.bgColor);
+  if (bgRgb) {
+    ops.push(
+      setFillingRgbColor(bgRgb[0], bgRgb[1], bgRgb[2]),
+      rectangle(0, 0, total, total),
+      fill()
+    );
+  }
+
+  const fgRgb = parseHexColorRgb01(spec.fgColor) ?? [10 / 255, 24 / 255, 50 / 255];
+  const runs = collectMergedHorizontalRuns(spec.matrix);
+  if (runs.length > 0) {
+    ops.push(setFillingRgbColor(fgRgb[0], fgRgb[1], fgRgb[2]));
+    for (const { row, col, len } of runs) {
+      const rx = col + qz;
+      const ry = total - qz - row - 1;
+      ops.push(rectangle(rx, ry, len, 1));
+    }
+    ops.push(fill());
+  }
+
+  ops.push(popGraphicsState());
+  page.pushOperators(...ops);
+}
+
 /**
- * Embeds the verified QR PNG ONCE in the PDF and stamps it at every placed coordinate.
+ * Stamps the QR onto each placed page coordinate using a single combined vector path of
+ * merged horizontal runs (`qrVector`), keeping `qrPngBytes` strictly as fallback.
  * When `labelText` is provided, draws the label directly below each placed QR code.
  * Never passes ignoreEncryption: true.
  */
 export async function embedQrIntoPdf(params: {
   pdfBytes: Uint8Array;
-  qrPngBytes: Uint8Array;
+  qrPngBytes?: Uint8Array;
+  qrVector?: QrVectorStampSpec;
   placements: PdfPlacement[];
   labelText?: string;
   renderLabelPng?: QrLabelPngRenderer;
 }): Promise<Uint8Array> {
-  const { pdfBytes, qrPngBytes, placements, labelText, renderLabelPng } = params;
+  const { pdfBytes, qrPngBytes, qrVector, placements, labelText, renderLabelPng } = params;
   if (placements.length === 0) {
     throw new Error('Place at least one QR code on the document before generating.');
+  }
+
+  const useVector = Boolean(qrVector && qrVector.matrix.length > 0);
+  if (!useVector && !qrPngBytes) {
+    throw new Error('QR vector matrix or PNG fallback bytes are required.');
   }
 
   const inspection = await inspectPdfForEditing(pdfBytes);
   const pdfDoc = await PDFDocument.load(pdfBytes);
   const pages = pdfDoc.getPages();
 
-  // Embed once and reuse across all placements/pages so PDF size stays small
-  const embeddedQr = await pdfDoc.embedPng(qrPngBytes);
+  // PNG fallback embedded only once when vector spec is not supplied
+  const embeddedQr = !useVector && qrPngBytes ? await pdfDoc.embedPng(qrPngBytes) : null;
   const cleanLabel = formatQrPdfLabel(labelText);
   const effectiveRenderer: QrLabelPngRenderer | undefined =
     renderLabelPng ?? (typeof document !== 'undefined' ? renderQrLabelLayoutToPng : undefined);
@@ -1026,13 +1143,17 @@ export async function embedQrIntoPdf(params: {
       pageGeom
     );
 
-    page.drawImage(embeddedQr, {
-      x: drawOpts.x,
-      y: drawOpts.y,
-      width: drawOpts.width,
-      height: drawOpts.height,
-      rotate: degrees(drawOpts.rotateDegrees),
-    });
+    if (useVector && qrVector) {
+      drawVectorQrOnPage({ page, drawOpts, spec: qrVector });
+    } else if (embeddedQr) {
+      page.drawImage(embeddedQr, {
+        x: drawOpts.x,
+        y: drawOpts.y,
+        width: drawOpts.width,
+        height: drawOpts.height,
+        rotate: degrees(drawOpts.rotateDegrees),
+      });
+    }
 
     if (cleanLabel) {
       const labelLayout = computeQrLabelLayout({

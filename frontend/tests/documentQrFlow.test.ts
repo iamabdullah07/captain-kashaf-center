@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { deflateSync, inflateSync } from 'node:zlib';
+import { deflateSync } from 'node:zlib';
 import jsQR from 'jsqr';
-import { PDFDocument, PDFName, PDFNumber, PDFRawStream } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import type { CreatedQrRecord } from '../src/lib/api';
 import {
   buildOutputPdfName,
@@ -13,6 +13,7 @@ import {
   inspectPdfForEditing,
 } from '../src/lib/pdfEditor';
 import { buildMatrixGrid, buildQrPixelBuffer } from '../src/lib/qrEngine';
+import { renderPdfPageViaPdfJsToRgba } from './helpers/pdfJsRasterizer';
 
 function crc32(buf: Uint8Array): number {
   let c = 0xffffffff;
@@ -79,6 +80,7 @@ function nodeBuildVerifiedQr(params: { shortUrl: string }) {
   return {
     pngDataUrl: encodeRgbaToPngDataUrl(buf.width, buf.height, buf.data),
     verified: Boolean(decoded && decoded.data === params.shortUrl),
+    matrix,
   };
 }
 
@@ -94,26 +96,11 @@ async function countPdfImages(pdfBytes: Uint8Array): Promise<number> {
 }
 
 async function decodeEmbeddedQrFromPdfBytes(pdfBytes: Uint8Array): Promise<string | null> {
-  const doc = await PDFDocument.load(pdfBytes);
-  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
-    if (!(obj instanceof PDFRawStream)) continue;
-    if (obj.dict.lookup(PDFName.of('Subtype')) !== PDFName.of('Image')) continue;
-    if (obj.dict.lookup(PDFName.of('ColorSpace')) !== PDFName.of('DeviceRGB')) continue;
-
-    const width = (obj.dict.lookup(PDFName.of('Width')) as PDFNumber).asNumber();
-    const height = (obj.dict.lookup(PDFName.of('Height')) as PDFNumber).asNumber();
-    const rgb = new Uint8Array(inflateSync(obj.contents));
-    const rgba = new Uint8ClampedArray(width * height * 4);
-    for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
-      rgba[j] = rgb[i];
-      rgba[j + 1] = rgb[i + 1];
-      rgba[j + 2] = rgb[i + 2];
-      rgba[j + 3] = 255;
-    }
-    const decoded = jsQR(rgba, width, height, { inversionAttempts: 'dontInvert' });
-    if (decoded) return decoded.data;
-  }
-  return null;
+  const rendered = await renderPdfPageViaPdfJsToRgba({ pdfBytes, pageNumber: 1, dpi: 300 });
+  const decoded = jsQR(rendered.data, rendered.width, rendered.height, {
+    inversionAttempts: 'dontInvert',
+  });
+  return decoded ? decoded.data : null;
 }
 
 async function makeCleanPdfBytes(label = 'Clean Document'): Promise<Uint8Array> {
@@ -178,12 +165,11 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
     expect(generated.shortUrl).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/A7k2Orig');
     expect(generated.outputFilename).toBe('report.pdf');
 
-    // The file stored at the original short link must have exact same bytes as uploaded file (0 QR images)
+    // Stored original bytes stay clean (0 QR images); downloaded PDF uses crisp vector QR path (0 raster QR images)
     const storedBytes = storedFiles.get('A7k2Orig');
     expect(storedBytes).toEqual(cleanPdfBytes);
     expect(await countPdfImages(storedBytes!)).toBe(0);
-    // Downloaded PDF is the only copy containing the embedded QR
-    expect(await countPdfImages(generated.outputPdfBytes)).toBe(1);
+    expect(await countPdfImages(generated.outputPdfBytes)).toBe(0);
   });
 
   it('Word flow converts to PDF first, stores converted PDF as clean original, and points QR to that converted PDF', async () => {
@@ -273,7 +259,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
     expect(decodedInPdf).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/CONVPDF9');
     expect(generated.qrPayload).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/CONVPDF9');
-    expect(await countPdfImages(generated.outputPdfBytes)).toBe(1);
+    expect(await countPdfImages(generated.outputPdfBytes)).toBe(0);
   });
 
   it('preserves exact download filenames (no with-qr suffix) and forwards safeMargin=false with strictMargin', async () => {

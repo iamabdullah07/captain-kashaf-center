@@ -36,10 +36,12 @@ import {
 import {
   checkQrRegionDark,
   clampSquarePlacement,
+  computePrintedModuleSizeMm,
   copyPlacementOntoTargetPage,
   copyPlacementToAllDocumentPages,
   createDefaultPage1Placement,
   createPlacementFromPrefs,
+  DEFAULT_MIN_MODULE_MM,
   formatQrPdfLabel,
   getPlacementPrintCm,
   getQrWidthPctBounds,
@@ -57,6 +59,8 @@ interface PdfQrPlacementPanelProps {
   pdfDocument: PDFDocumentProxy;
   inspection: PdfInspectionResult;
   qrPngDataUrl: string | null;
+  qrModuleCount?: number;
+  minModuleWarningMm?: number;
   documentName?: string;
   sourceFileName?: string;
   sourceKindLabel?: string | null;
@@ -82,6 +86,8 @@ export function PdfQrPlacementPanel({
   pdfDocument,
   inspection,
   qrPngDataUrl,
+  qrModuleCount = 33,
+  minModuleWarningMm = DEFAULT_MIN_MODULE_MM,
   documentName,
   sourceFileName,
   sourceKindLabel,
@@ -456,7 +462,15 @@ export function PdfQrPlacementPanel({
     return getPlacementPrintCm(activeOnCurrentPage, currentPageGeom).widthCm;
   }, [activeOnCurrentPage, liveSizeOverride, currentPageGeom]);
 
-  const isVerySmallQr = sizeDisplayCm !== null && sizeDisplayCm < SMALL_QR_WARNING_CM;
+  const quietZoneModules = safeMargin === false ? 0 : 4;
+  const moduleSizeMm = useMemo(() => {
+    if (sizeDisplayCm === null) return null;
+    return computePrintedModuleSizeMm(sizeDisplayCm, qrModuleCount, quietZoneModules);
+  }, [sizeDisplayCm, qrModuleCount, quietZoneModules]);
+
+  const isVerySmallQr =
+    (sizeDisplayCm !== null && sizeDisplayCm < SMALL_QR_WARNING_CM) ||
+    (moduleSizeMm !== null && moduleSizeMm < minModuleWarningMm);
 
   const handleSliderChange = (nextPct: number) => {
     if (!activeOnCurrentPage || !currentPageGeom) return;
@@ -772,7 +786,9 @@ export function PdfQrPlacementPanel({
               >
                 <AlertTriangle className="w-3 h-3 text-[#D9A441] shrink-0 mt-0.5" />
                 <span>
-                  Very small QR (under {SMALL_QR_WARNING_CM.toFixed(1)} cm) may be harder for some phone cameras to scan.
+                  {moduleSizeMm !== null && moduleSizeMm < minModuleWarningMm
+                    ? `Printed module size is ${moduleSizeMm.toFixed(2)} mm (below ${minModuleWarningMm.toFixed(2)} mm recommended) — small QRs may be harder for some phone cameras to scan.`
+                    : `Very small QR (under ${SMALL_QR_WARNING_CM.toFixed(1)} cm) may be harder for some phone cameras to scan.`}
                 </span>
               </div>
             )}

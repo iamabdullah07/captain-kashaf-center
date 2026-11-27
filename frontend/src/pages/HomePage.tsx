@@ -54,8 +54,10 @@ import {
   type PdfPlacement,
 } from '../lib/pdfEditor';
 import {
+  buildQrPayload,
   evaluateQrContrast,
   generateVerifiedQr,
+  matrixFromQrData,
   QR_ECL_OPTIONS,
   QR_SIZE_OPTIONS,
   type GeneratedQrAssets,
@@ -501,10 +503,21 @@ export function HomePage() {
     setDownloadingPlacedPdf(true);
     try {
       const qrPngBytes = dataUrlToUint8Array(pdfEmbedQrPngDataUrl);
+      const qrMatrix =
+        assets?.matrix ??
+        (record ? matrixFromQrData(buildQrPayload(record.shortUrl, { errorCorrection: ecl }).qr) : undefined);
       const labelText = formatQrPdfLabel(pdfSession.file.name);
       const outputBytes = await embedQrIntoPdf({
         pdfBytes: pdfSession.pdfBytes,
         qrPngBytes,
+        qrVector: qrMatrix
+          ? {
+              matrix: qrMatrix,
+              quietZoneModules: 4,
+              fgColor,
+              bgColor,
+            }
+          : undefined,
         placements,
         labelText: labelText || undefined,
       });
@@ -1076,6 +1089,8 @@ export function HomePage() {
                 pdfDocument={pdfSession.pdfDocument}
                 inspection={pdfSession.inspection}
                 qrPngDataUrl={pdfEmbedQrPngDataUrl}
+                qrModuleCount={assets?.moduleCount ?? 33}
+                safeMargin={true}
                 documentName={`Place the QR on your PDF — ${pdfSession.file.name}`}
                 sourceFileName={pdfSession.file.name}
                 stepNumber={4}

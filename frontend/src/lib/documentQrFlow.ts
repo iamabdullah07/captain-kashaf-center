@@ -13,7 +13,12 @@ import {
   type PdfInspectionResult,
   type PdfPlacement,
 } from './pdfEditor';
-import { buildQrPayload, generateVerifiedQr, type QrErrorCorrection } from './qrEngine';
+import {
+  buildQrPayload,
+  generateVerifiedQr,
+  matrixFromQrData,
+  type QrErrorCorrection,
+} from './qrEngine';
 
 export function buildConvertedPdfName(originalName: string): string {
   const clean = originalName.replace(/\.(pdf|docx?|PDF|DOCX?)$/, '') || 'document';
@@ -139,7 +144,7 @@ export interface GenerateDocumentQrDeps {
     bgColor: string;
     safeMargin: boolean;
     strictMargin?: boolean;
-  }) => { pngDataUrl: string; verified: boolean };
+  }) => { pngDataUrl: string; verified: boolean; matrix?: boolean[][] };
   embedQr: typeof embedQrIntoPdf;
 }
 
@@ -181,14 +186,16 @@ export async function generateDocumentWithOriginalQr(params: {
   };
   const safeMargin = qrStyle?.safeMargin ?? true;
   const ecl = qrStyle?.errorCorrection ?? 'M';
+  const fgColor = qrStyle?.fgColor ?? '#0A1832';
+  const bgColor = qrStyle?.bgColor ?? '#FFFFFF';
   const builtPayload = buildQrPayload(originalRecord.shortUrl, { errorCorrection: ecl });
 
   const verifiedQr = resolvedDeps.buildQr({
     shortUrl: builtPayload.payload,
     sizePx: 1000,
     errorCorrection: ecl,
-    fgColor: qrStyle?.fgColor ?? '#0A1832',
-    bgColor: qrStyle?.bgColor ?? '#FFFFFF',
+    fgColor,
+    bgColor,
     safeMargin,
     strictMargin: true,
   });
@@ -197,11 +204,18 @@ export async function generateDocumentWithOriginalQr(params: {
     throw new Error('QR scan self-check failed. Please try again.');
   }
 
+  const qrMatrix = verifiedQr.matrix ?? matrixFromQrData(builtPayload.qr);
   const qrPngBytes = dataUrlToUint8Array(verifiedQr.pngDataUrl);
   const labelText = formatQrPdfLabel(originalFilename);
   const outputPdfBytes = await resolvedDeps.embedQr({
     pdfBytes: workingPdfBytes,
     qrPngBytes,
+    qrVector: {
+      matrix: qrMatrix,
+      quietZoneModules: safeMargin ? 4 : 0,
+      fgColor,
+      bgColor,
+    },
     placements,
     labelText: labelText || undefined,
   });
