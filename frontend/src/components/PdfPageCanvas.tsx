@@ -113,6 +113,19 @@ export function PdfPageCanvas({
   onCanvasReadyRef.current = onCanvasReady;
 
   const [containerWidth, setContainerWidth] = useState<number>(maxBaseWidthPx);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1366,
+    height: typeof window !== 'undefined' ? window.innerHeight : 768,
+  }));
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onWinResize = () => {
+      setViewportSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', onWinResize);
+    return () => window.removeEventListener('resize', onWinResize);
+  }, []);
 
   useEffect(() => {
     const el = outerRef.current;
@@ -131,13 +144,20 @@ export function PdfPageCanvas({
   }, [fitContainerWidth]);
 
   const rawScaleAt100 = 96 / 72;
-  const fitCapWidth = Math.max(220, Math.min(maxBaseWidthPx, containerWidth - 8));
+  const isDesktopViewport = viewportSize.width >= 1024;
+  // Keep default compact fit <= ~56% of viewport height so preview + controls stay visible together
+  const maxFitHeightPx = isDesktopViewport
+    ? Math.max(260, Math.min(580, Math.round(viewportSize.height * 0.56)))
+    : Math.max(240, Math.round(viewportSize.height * 0.54));
+  const fitCapWidth = Math.max(200, Math.min(maxBaseWidthPx, containerWidth - 4));
+  const fitScaleByW = fitCapWidth / Math.max(1, pageGeom.displayedWidthPt);
+  const fitScaleByH = maxFitHeightPx / Math.max(1, pageGeom.displayedHeightPt);
   const baseScale = fitContainerWidth
-    ? Math.min(rawScaleAt100, fitCapWidth / Math.max(1, pageGeom.displayedWidthPt))
+    ? Math.min(rawScaleAt100, fitScaleByW, fitScaleByH)
     : rawScaleAt100;
   const cssScale = baseScale * zoom;
-  const cssWidth = Math.max(140, Math.round(pageGeom.displayedWidthPt * cssScale));
-  const cssHeight = Math.max(140, Math.round(pageGeom.displayedHeightPt * cssScale));
+  const cssWidth = Math.max(120, Math.round(pageGeom.displayedWidthPt * cssScale));
+  const cssHeight = Math.max(120, Math.round(pageGeom.displayedHeightPt * cssScale));
 
   const [isVisible, setIsVisible] = useState(true);
   const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number }>({
@@ -331,7 +351,7 @@ export function PdfPageCanvas({
   };
 
   return (
-    <div ref={outerRef} className="w-full flex flex-col items-center gap-1.5">
+    <div ref={outerRef} className="w-full min-w-0 flex flex-col items-center gap-1">
       {showPageLabel && (
         <div className="text-[11px] font-semibold text-slate-500">
           Page {pageGeom.pageIndex + 1}
@@ -343,7 +363,7 @@ export function PdfPageCanvas({
         ref={wrapperRef}
         data-page-index={pageGeom.pageIndex}
         style={{ width: `${cssWidth}px`, height: `${cssHeight}px` }}
-        className="relative bg-white shadow-md border border-slate-300 select-none"
+        className="relative mx-auto bg-white shadow-sm border border-slate-300 select-none shrink-0"
       >
         <div className="w-full h-full overflow-hidden pointer-events-none">
           <canvas
