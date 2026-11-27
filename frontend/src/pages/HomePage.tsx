@@ -150,6 +150,7 @@ export function HomePage() {
   } | null>(null);
   const [pendingAutoPdfFile, setPendingAutoPdfFile] = useState<File | null>(null);
   const [downloadingPlacedPdf, setDownloadingPlacedPdf] = useState(false);
+  const [pdfDownloadSuccess, setPdfDownloadSuccess] = useState(false);
   const [pdfDownloadError, setPdfDownloadError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -161,6 +162,7 @@ export function HomePage() {
   const clearPdfSession = useCallback(() => {
     pdfPickReqIdRef.current += 1;
     setPendingAutoPdfFile(null);
+    setPdfDownloadSuccess(false);
     setPdfDownloadError(null);
     setPdfSession((prev) => {
       if (prev) {
@@ -459,6 +461,7 @@ export function HomePage() {
   const handleDownloadPdfWithQr = async (placements: PdfPlacement[]) => {
     if (!pdfSession || !pdfEmbedQrPngDataUrl || deletedMessage) return;
     setPdfDownloadError(null);
+    setPdfDownloadSuccess(false);
     setDownloadingPlacedPdf(true);
     try {
       const qrPngBytes = dataUrlToUint8Array(pdfEmbedQrPngDataUrl);
@@ -468,6 +471,7 @@ export function HomePage() {
         placements,
       });
       triggerPdfDownload(outputBytes, buildOutputPdfName(pdfSession.file.name));
+      setPdfDownloadSuccess(true);
     } catch (err) {
       setPdfDownloadError(
         err instanceof Error ? err.message : 'Could not embed QR code into the PDF.'
@@ -972,10 +976,10 @@ export function HomePage() {
 
         {/* Step 4: Place the QR on your PDF (opens automatically when a PDF is uploaded) */}
         {pdfSession && !deletedMessage && (
-          <div className="mt-6">
+          <div className="mt-4">
             <Suspense
               fallback={
-                <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-sm text-slate-500">
+                <div className="bg-white rounded-2xl border border-slate-200/80 p-6 text-center text-xs text-slate-500">
                   Opening PDF preview...
                 </div>
               }
@@ -984,11 +988,17 @@ export function HomePage() {
                 pdfDocument={pdfSession.pdfDocument}
                 inspection={pdfSession.inspection}
                 qrPngDataUrl={pdfEmbedQrPngDataUrl}
+                documentName={`Place the QR on your PDF — ${pdfSession.file.name}`}
+                stepNumber={4}
                 isGeneratingQr={loading || Boolean(pendingAutoPdfFile)}
                 downloading={downloadingPlacedPdf}
+                downloadSuccess={pdfDownloadSuccess}
                 downloadError={pdfDownloadError}
-                stepNumber={4}
                 onDownloadPdfWithQr={handleDownloadPdfWithQr}
+                originalRecord={record}
+                deletingOriginal={deleting}
+                deletedMessage={deletedMessage}
+                onDeleteOriginal={handleDeleteCurrent}
               />
             </Suspense>
           </div>
