@@ -98,6 +98,16 @@ describe('Home Section & Section 1 QR Preferences Persistence', () => {
       bgColor: '#FAFAFA',
       safeMargin: true,
     });
+
+    saveQrGeneratorPrefs({
+      activeTab: 'text',
+      sizePx: 500,
+      ecl: 'M',
+      fgColor: '#0A1832',
+      bgColor: '#FFFFFF',
+      safeMargin: true,
+    });
+    expect(loadQrGeneratorPrefs().activeTab).toBe('text');
   });
 
   it('falls back to safe defaults if stored QR prefs JSON is corrupted', () => {

@@ -71,12 +71,13 @@ function DummyQrPlaceholder({ active }: { active: boolean }) {
 }
 
 const CORNER_HIT_STYLE_BASE = {
-  width: '28px',
-  height: '28px',
+  width: '18px',
+  height: '18px',
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
   touchAction: 'none' as const,
+  cursor: 'nwse-resize',
   zIndex: 30,
 };
 
@@ -84,7 +85,7 @@ function CornerDotHandle() {
   return (
     <span
       aria-hidden="true"
-      className="w-3.5 h-3.5 rounded-full bg-[#D9A441] border-2 border-[#0A1832] shadow-sm pointer-events-none block"
+      className="w-3 h-3 rounded-full bg-[#D9A441] border-2 border-[#0A1832] shadow-sm pointer-events-none block"
     />
   );
 }
@@ -310,20 +311,21 @@ export function PdfPageCanvas({
 
   const cornerHandles = useMemo(
     () => ({
-      topLeft: { ...CORNER_HIT_STYLE_BASE, top: '-12px', left: '-12px' },
-      topRight: { ...CORNER_HIT_STYLE_BASE, top: '-12px', right: '-12px' },
-      bottomLeft: { ...CORNER_HIT_STYLE_BASE, bottom: '-12px', left: '-12px' },
-      bottomRight: { ...CORNER_HIT_STYLE_BASE, bottom: '-12px', right: '-12px' },
+      bottomRight: { ...CORNER_HIT_STYLE_BASE, bottom: '-10px', right: '-10px' },
     }),
     []
   );
 
   const cornerHandleComponents = useMemo(
     () => ({
-      topLeft: <CornerDotHandle />,
-      topRight: <CornerDotHandle />,
-      bottomLeft: <CornerDotHandle />,
       bottomRight: <CornerDotHandle />,
+    }),
+    []
+  );
+
+  const cornerHandleClasses = useMemo(
+    () => ({
+      bottomRight: 'qr-resize-handle',
     }),
     []
   );
@@ -391,13 +393,14 @@ export function PdfPageCanvas({
               bounds="parent"
               lockAspectRatio={true}
               disableDragging={disabled}
+              cancel=".qr-resize-handle"
               enableResizing={
                 disabled
                   ? false
                   : {
-                      topLeft: true,
-                      topRight: true,
-                      bottomLeft: true,
+                      topLeft: false,
+                      topRight: false,
+                      bottomLeft: false,
                       bottomRight: true,
                       top: false,
                       right: false,
@@ -406,6 +409,7 @@ export function PdfPageCanvas({
                     }
               }
               resizeHandleStyles={cornerHandles}
+              resizeHandleClasses={cornerHandleClasses}
               resizeHandleComponent={cornerHandleComponents}
               onDragStart={() => onSelectPlacement(placement.id)}
               onDragStop={(_e, data) => {
@@ -423,15 +427,20 @@ export function PdfPageCanvas({
                 const side = Math.min(ref.offsetWidth, ref.offsetHeight);
                 commitFromCssBox(placement.id, position.x, position.y, side);
               }}
-              style={{ zIndex: active ? 20 : 10, touchAction: 'none' }}
+              style={{
+                zIndex: active ? 20 : 10,
+                touchAction: 'none',
+                cursor: disabled ? 'default' : 'move',
+              }}
               className={`group ${active ? 'ring-2 ring-[#D9A441]' : ''}`}
             >
               {generatedQrDataUrl ? (
-                <div className="w-full h-full bg-white border border-slate-200 pointer-events-none">
+                <div className="w-full h-full bg-white border border-slate-200 pointer-events-none select-none">
                   <img
                     src={generatedQrDataUrl}
                     alt="Placed QR Code"
-                    className="w-full h-full object-contain block"
+                    draggable={false}
+                    className="w-full h-full object-contain block pointer-events-none select-none"
                     style={{ imageRendering: 'pixelated' }}
                   />
                 </div>

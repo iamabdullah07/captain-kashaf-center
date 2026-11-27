@@ -1,4 +1,4 @@
-import type { InputTab } from './fileCheck';
+import type { RecordType, UploadCategory } from './fileCheck';
 
 export const API_BASE_URL = (
   import.meta.env.VITE_API_URL ||
@@ -13,7 +13,7 @@ const CSRF_HEADER_VALUE = 'CaptainKashafAdmin';
 
 export interface CreatedQrRecord {
   id: string;
-  type: InputTab;
+  type: RecordType;
   shortUrl: string;
   deleteToken: string;
   originalName?: string;
@@ -144,7 +144,7 @@ export async function createShortLink(url: string, turnstileToken: string): Prom
 
 function sendSingleUploadXhr(params: {
   file: File;
-  category: Exclude<InputTab, 'link'>;
+  category: UploadCategory;
   turnstileToken: string;
   convertedUploadTicket?: string;
   onProgress: (pct: number) => void;
@@ -196,7 +196,7 @@ function sendSingleUploadXhr(params: {
 
 export async function uploadFileWithProgress(params: {
   file: File;
-  category: Exclude<InputTab, 'link'>;
+  category: UploadCategory;
   turnstileToken: string;
   convertedUploadTicket?: string;
   onProgress: (pct: number) => void;

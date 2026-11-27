@@ -1,4 +1,6 @@
-export type InputTab = 'link' | 'image' | 'document' | 'video';
+export type UploadCategory = 'image' | 'document' | 'video';
+export type RecordType = 'link' | UploadCategory;
+export type InputTab = 'link' | 'image' | 'document' | 'text';
 
 export interface UploadRule {
   label: string;
@@ -8,7 +10,7 @@ export interface UploadRule {
   maxLabel: string;
 }
 
-export const UPLOAD_RULES: Record<Exclude<InputTab, 'link'>, UploadRule> = {
+export const UPLOAD_RULES: Record<UploadCategory, UploadRule> = {
   image: {
     label: 'Image',
     accept: '.png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif',
@@ -35,7 +37,7 @@ export const UPLOAD_RULES: Record<Exclude<InputTab, 'link'>, UploadRule> = {
 
 export function validateSelectedFile(
   file: File,
-  category: Exclude<InputTab, 'link'>
+  category: UploadCategory
 ): { ok: true } | { ok: false; error: string } {
   const rule = UPLOAD_RULES[category];
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
@@ -81,6 +83,25 @@ export function validateUrlInput(raw: string): { ok: true; url: string } | { ok:
   } catch {
     return { ok: false, error: 'Please enter a complete URL (starting with https:// or http://).' };
   }
+}
+
+export const MAX_QR_TEXT_BYTES = 1800;
+
+export function validateTextInput(
+  raw: string
+): { ok: true; text: string; byteLength: number } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Please enter some text to generate a QR code.' };
+  }
+  const byteLength = new TextEncoder().encode(trimmed).length;
+  if (byteLength > MAX_QR_TEXT_BYTES) {
+    return {
+      ok: false,
+      error: `Text is too long for a reliable scannable QR code (${byteLength} / ${MAX_QR_TEXT_BYTES} bytes max).`,
+    };
+  }
+  return { ok: true, text: trimmed, byteLength };
 }
 
 export type EditableDocKind = 'pdf' | 'word';

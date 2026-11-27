@@ -324,20 +324,23 @@ export function generateVerifiedQr(params: {
   if (!params.safeMargin) {
     attempts.push({ ecl: 'H', margin: true });
   }
+  // If higher ECL overflows QR capacity for long text, allow falling back to lower ECL
+  for (let i = startIdx - 1; i >= 0; i--) {
+    attempts.push({ ecl: eclOrder[i], margin: true });
+  }
 
-  let chosen = attempts[0];
-  let chosenMatrix = buildMatrixGrid(params.shortUrl, chosen.ecl);
-  let chosenCanvas = renderMatrixToCanvas({
-    matrix: chosenMatrix,
-    targetSizePx: params.sizePx,
-    quietZoneModules: chosen.margin ? 4 : 0,
-    fgColor: params.fgColor,
-    bgColor: params.bgColor,
-  });
+  let chosen: { ecl: QrErrorCorrection; margin: boolean } | null = null;
+  let chosenMatrix: boolean[][] | null = null;
+  let chosenCanvas: HTMLCanvasElement | null = null;
   let verified = false;
 
   for (const attempt of attempts) {
-    const matrix = buildMatrixGrid(params.shortUrl, attempt.ecl);
+    let matrix: boolean[][];
+    try {
+      matrix = buildMatrixGrid(params.shortUrl, attempt.ecl);
+    } catch {
+      continue;
+    }
     const qz = attempt.margin ? 4 : 0;
 
     // For very large export canvases (1500/2100), verify via crisp integer 500px check + target canvas
@@ -349,6 +352,21 @@ export function generateVerifiedQr(params: {
       fgColor: params.fgColor,
       bgColor: params.bgColor,
     });
+
+    if (!chosen) {
+      chosen = attempt;
+      chosenMatrix = matrix;
+      chosenCanvas =
+        checkSize === params.sizePx
+          ? checkCanvas
+          : renderMatrixToCanvas({
+              matrix,
+              targetSizePx: params.sizePx,
+              quietZoneModules: qz,
+              fgColor: params.fgColor,
+              bgColor: params.bgColor,
+            });
+    }
 
     if (verifyCanvasWithJsQr(checkCanvas, params.shortUrl)) {
       chosen = attempt;
@@ -366,6 +384,10 @@ export function generateVerifiedQr(params: {
       verified = true;
       break;
     }
+  }
+
+  if (!chosen || !chosenMatrix || !chosenCanvas) {
+    throw new Error('Content exceeds maximum QR code capacity.');
   }
 
   const pngDataUrl = chosenCanvas.toDataURL('image/png');
@@ -465,13 +487,18 @@ export async function downloadQrAsPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.setTextColor('#475569');
-  doc.text(`Scan Link: ${assets.shortUrl}`, pageWidth / 2, startY + qrBlockMm + 14, {
+  const isHttpLink = /^https?:\/\//i.test(assets.shortUrl);
+  const rawLabel = isHttpLink
+    ? `Scan Link: ${assets.shortUrl}`
+    : `Encoded Text: ${assets.shortUrl.replace(/\s+/g, ' ').slice(0, 120)}${assets.shortUrl.length > 120 ? '...' : ''}`;
+  const wrappedLines = doc.splitTextToSize(rawLabel, pageWidth - 30) as string[];
+  doc.text(wrappedLines.slice(0, 2), pageWidth / 2, startY + qrBlockMm + 14, {
     align: 'center',
   });
   doc.text(
     `Resolution preset: ${assets.sizePx} × ${assets.sizePx} px  |  Error Correction: ${assets.effectiveEcl}`,
     pageWidth / 2,
-    startY + qrBlockMm + 21,
+    startY + qrBlockMm + 21 + (wrappedLines.length > 1 ? 5 : 0),
     { align: 'center' }
   );
 

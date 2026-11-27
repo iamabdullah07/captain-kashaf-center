@@ -6,7 +6,12 @@ import {
   evaluateQrContrast,
   verifyTransparentBufferOnLightBg,
 } from '../src/lib/qrEngine';
-import { validateSelectedFile, validateUrlInput } from '../src/lib/fileCheck';
+import {
+  MAX_QR_TEXT_BYTES,
+  validateSelectedFile,
+  validateTextInput,
+  validateUrlInput,
+} from '../src/lib/fileCheck';
 
 describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
   it('blocks low contrast and inverted light-on-dark QR color combinations', () => {
@@ -94,5 +99,26 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
     // Without white padding, raw transparent pixels have R=G=B=0 (cannot scan),
     // but placed on a light background with quiet margin, jsQR decodes accurately!
     expect(verifyTransparentBufferOnLightBg(transBuf, shortUrl, 24)).toBe(true);
+  });
+
+  it('validates plain text inputs and encodes multi-line / UTF-8 text into decodable QR buffers', () => {
+    expect(validateTextInput('   ').ok).toBe(false);
+    expect(validateTextInput('a'.repeat(MAX_QR_TEXT_BYTES + 1)).ok).toBe(false);
+
+    const check = validateTextInput('  Captain Kashaf Center\nPhone: +92-300-0000000  ');
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+    expect(check.text).toBe('Captain Kashaf Center\nPhone: +92-300-0000000');
+
+    const matrix = buildMatrixGrid(check.text, 'M');
+    const buf = buildQrPixelBuffer({
+      matrix,
+      targetSizePx: 400,
+      quietZoneModules: 4,
+      fgColor: '#0A1832',
+      bgColor: '#FFFFFF',
+    });
+    const decoded = jsQR(buf.data, buf.width, buf.height, { inversionAttempts: 'dontInvert' });
+    expect(decoded?.data).toBe(check.text);
   });
 });

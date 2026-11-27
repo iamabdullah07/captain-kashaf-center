@@ -5,12 +5,12 @@ import {
   AlertTriangle,
   FilePenLine,
   FileText,
-  Film,
   Image as ImageIcon,
   Info,
   Link2,
   QrCode,
   ScanText,
+  Type,
   Upload,
   X,
 } from 'lucide-react';
@@ -38,8 +38,10 @@ import {
 import { buildOutputPdfName } from '../lib/documentQrFlow';
 import {
   formatBytes,
+  MAX_QR_TEXT_BYTES,
   UPLOAD_RULES,
   validateSelectedFile,
+  validateTextInput,
   validateUrlInput,
   type InputTab,
 } from '../lib/fileCheck';
@@ -97,7 +99,7 @@ const TABS: Array<{ id: InputTab; label: string; icon: typeof Link2 }> = [
   { id: 'link', label: 'Link', icon: Link2 },
   { id: 'image', label: 'Image', icon: ImageIcon },
   { id: 'document', label: 'Document', icon: FileText },
-  { id: 'video', label: 'Video', icon: Film },
+  { id: 'text', label: 'Text', icon: Type },
 ];
 
 const RECENT_STORAGE_KEY = 'cac_recent_uploads';
@@ -121,6 +123,7 @@ export function HomePage() {
   const initialQrPrefs = useMemo(() => loadQrGeneratorPrefs(), []);
   const [activeTab, setActiveTab] = useState<InputTab>(initialQrPrefs.activeTab);
   const [urlInput, setUrlInput] = useState('');
+  const [textInput, setTextInput] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
 
@@ -138,6 +141,7 @@ export function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [assets, setAssets] = useState<GeneratedQrAssets | null>(null);
   const [record, setRecord] = useState<CreatedQrRecord | null>(null);
+  const [generatedText, setGeneratedText] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deletedMessage, setDeletedMessage] = useState<string | null>(null);
 
@@ -213,12 +217,15 @@ export function HomePage() {
     warmupApiConnection();
   }, []);
 
-  // Live re-render of QR preview & download presets when customization changes for an active generated record
+  const textByteCount = useMemo(() => new TextEncoder().encode(textInput.trim()).length, [textInput]);
+
+  // Live re-render of QR preview & download presets when customization changes for an active generated QR
   useEffect(() => {
-    if (!record || deletedMessage || contrast.isBlocked) return;
+    const payload = deletedMessage ? null : record?.shortUrl ?? generatedText;
+    if (!payload || contrast.isBlocked) return;
     try {
       const updated = generateVerifiedQr({
-        shortUrl: record.shortUrl,
+        shortUrl: payload,
         sizePx,
         errorCorrection: ecl,
         fgColor,
@@ -230,11 +237,11 @@ export function HomePage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update QR preview.');
     }
-  }, [record, deletedMessage, contrast.isBlocked, sizePx, ecl, fgColor, bgColor, safeMargin]);
+  }, [record, generatedText, deletedMessage, contrast.isBlocked, sizePx, ecl, fgColor, bgColor, safeMargin]);
 
   const runUploadAndGenerate = useCallback(
     async (params: {
-      mode: InputTab;
+      mode: 'link' | 'image' | 'document';
       url?: string;
       file?: File | null;
       token: string;
@@ -244,6 +251,7 @@ export function HomePage() {
       setDeletedMessage(null);
       setPdfDownloadError(null);
       setRecord(null);
+      setGeneratedText(null);
       setAssets(null);
       setLoading(true);
       setProgress(0);
@@ -296,6 +304,7 @@ export function HomePage() {
     saveQrGeneratorPrefs({ activeTab: tab, sizePx, ecl, fgColor, bgColor, safeMargin });
     setSelectedFile(null);
     setRecord(null);
+    setGeneratedText(null);
     setAssets(null);
     setDeletedMessage(null);
     setLoading(false);
@@ -306,10 +315,11 @@ export function HomePage() {
   };
 
   const handleFilePicked = async (file: File | undefined) => {
-    if (!file || activeTab === 'link') return;
+    if (!file || activeTab === 'link' || activeTab === 'text') return;
     generateReqIdRef.current += 1;
     clearPdfSession();
     setRecord(null);
+    setGeneratedText(null);
     setAssets(null);
     setDeletedMessage(null);
     setLoading(false);
@@ -389,10 +399,11 @@ export function HomePage() {
 
   const canSubmit = useMemo(() => {
     if (loading || contrast.isBlocked) return false;
+    if (activeTab === 'text') return textInput.trim().length > 0;
     if (TURNSTILE_SITE_KEY && !turnstileToken) return false;
     if (activeTab === 'link') return urlInput.trim().length > 0;
     return selectedFile !== null;
-  }, [loading, contrast.isBlocked, turnstileToken, activeTab, urlInput, selectedFile]);
+  }, [loading, contrast.isBlocked, turnstileToken, activeTab, urlInput, textInput, selectedFile]);
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -402,6 +413,30 @@ export function HomePage() {
 
     if (contrast.isBlocked) {
       setError(contrast.message);
+      return;
+    }
+
+    if (activeTab === 'text') {
+      const check = validateTextInput(textInput);
+      if (!check.ok) {
+        setError(check.error);
+        return;
+      }
+      try {
+        const qr = generateVerifiedQr({
+          shortUrl: check.text,
+          sizePx,
+          errorCorrection: ecl,
+          fgColor,
+          bgColor,
+          safeMargin,
+        });
+        setRecord(null);
+        setGeneratedText(check.text);
+        setAssets(qr);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to generate QR for this text.');
+      }
       return;
     }
 
@@ -497,6 +532,8 @@ export function HomePage() {
   const step1Heading =
     activeTab === 'link'
       ? 'Paste Your Link'
+      : activeTab === 'text'
+      ? 'Input Text'
       : `Upload Your ${UPLOAD_RULES[activeTab].label}`;
 
   return (
@@ -511,8 +548,8 @@ export function HomePage() {
           <span className="text-[#D9A441]">scannable QR code</span>
         </h1>
         <p className="mt-4 text-sm sm:text-base text-slate-600 max-w-2xl mx-auto leading-relaxed">
-          Upload an image, document, or video — or paste any link — and download a print-ready QR code
-          with no sign-up required.
+          Upload an image or document — or paste any link or text — and download a print-ready QR
+          code with no sign-up required.
         </p>
 
         {/* Four subtle trust bullets */}
@@ -649,6 +686,36 @@ export function HomePage() {
                     <code className="text-slate-700">http://</code> URLs. No upload required.
                   </p>
                 </div>
+              ) : activeTab === 'text' ? (
+                <div className="space-y-2">
+                  <textarea
+                    rows={5}
+                    value={textInput}
+                    onChange={(e) => {
+                      setTextInput(e.target.value);
+                      if (generatedText || assets) {
+                        setGeneratedText(null);
+                        setAssets(null);
+                      }
+                      if (error) setError(null);
+                    }}
+                    placeholder="Enter or paste any text here..."
+                    aria-label="Input text for QR code"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:border-[#0A1832] focus:ring-2 focus:ring-[#D9A441]/30 outline-none text-sm text-[#0A1832] resize-y"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-500">
+                      Type or paste full text, then click Generate QR Code.
+                    </span>
+                    <span
+                      className={`font-mono font-semibold ${
+                        textByteCount > MAX_QR_TEXT_BYTES ? 'text-rose-600' : 'text-slate-500'
+                      }`}
+                    >
+                      {textByteCount} / {MAX_QR_TEXT_BYTES} bytes
+                    </span>
+                  </div>
+                </div>
               ) : (
                 <div>
                   <input
@@ -750,19 +817,34 @@ export function HomePage() {
               )}
 
               {/* Honest Storage & Privacy Notice (Part B2) */}
-              <div className="mt-3 flex items-start gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl p-3 text-xs text-slate-600 leading-relaxed">
-                <Info className="w-4 h-4 text-[#D9A441] shrink-0 mt-0.5" />
-                <div>
-                  <p>
-                    Files are kept as long as storage is available; the oldest files may be removed when
-                    the storage limit is reached.
-                  </p>
-                  <p className="mt-1 text-slate-500">
-                    Anyone who has the short link can open the file. Do not upload private or illegal
-                    material.
-                  </p>
+              {activeTab === 'text' ? (
+                <div className="mt-3 flex items-start gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl p-3 text-xs text-slate-600 leading-relaxed">
+                  <Info className="w-4 h-4 text-[#D9A441] shrink-0 mt-0.5" />
+                  <div>
+                    <p>
+                      Your text is encoded directly into the QR code in your browser — nothing is
+                      uploaded to the server.
+                    </p>
+                    <p className="mt-1 text-slate-500">
+                      Works offline and never expires. Anyone who scans the QR code can read the text.
+                    </p>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="mt-3 flex items-start gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl p-3 text-xs text-slate-600 leading-relaxed">
+                  <Info className="w-4 h-4 text-[#D9A441] shrink-0 mt-0.5" />
+                  <div>
+                    <p>
+                      Files are kept as long as storage is available; the oldest files may be removed when
+                      the storage limit is reached.
+                    </p>
+                    <p className="mt-1 text-slate-500">
+                      Anyone who has the short link can open the file. Do not upload private or illegal
+                      material.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Step 2: Customize */}
@@ -918,8 +1000,10 @@ export function HomePage() {
               )}
             </div>
 
-            {/* Turnstile Captcha */}
-            <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileResetKey} />
+            {/* Turnstile Captcha (only needed for server-backed Link/Image/Document tabs) */}
+            <div className={activeTab === 'text' ? 'hidden' : undefined}>
+              <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileResetKey} />
+            </div>
 
             {pendingAutoPdfFile && TURNSTILE_SITE_KEY && !turnstileToken && (
               <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
@@ -929,7 +1013,7 @@ export function HomePage() {
             )}
 
             {/* Upload Progress Bar */}
-            {loading && activeTab !== 'link' && (
+            {loading && activeTab !== 'link' && activeTab !== 'text' && (
               <div className="space-y-1.5">
                 <div className="flex justify-between text-xs font-semibold text-[#0A1832]">
                   <span>Uploading file...</span>
@@ -967,6 +1051,7 @@ export function HomePage() {
               error={error}
               assets={assets}
               record={record}
+              textPayload={generatedText}
               onDeleteCurrent={handleDeleteCurrent}
               deleting={deleting}
               deletedMessage={deletedMessage}
