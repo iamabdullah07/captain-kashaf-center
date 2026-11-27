@@ -133,6 +133,74 @@ function applyRowsUpdateWithDedup(
   };
 }
 
+/**
+ * Renders the Nationality cell for the Data Extract table without displaying secondary Arabic script text.
+ */
+export function ExtractNationalityCell({
+  row,
+  copiedKey,
+  onCopy,
+}: {
+  row: Pick<
+    ExtractTableRow,
+    | 'rowId'
+    | 'status'
+    | 'nationality'
+    | 'originalScriptNationality'
+    | 'unknownNationality'
+    | 'unclearFields'
+    | 'warnings'
+  >;
+  copiedKey: string | null;
+  onCopy: () => void;
+}) {
+  return (
+    <div className="space-y-0.5">
+      <div className="flex items-center gap-1.5">
+        <span className="font-medium text-slate-700" dir="auto">
+          {row.nationality || '-'}
+        </span>
+        {(row.nationality || row.originalScriptNationality) && (
+          <button
+            type="button"
+            onClick={onCopy}
+            title="Copy nationality"
+            aria-label="Copy nationality"
+            className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
+          >
+            {copiedKey === `cell:nat:${row.rowId}` ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+          </button>
+        )}
+      </div>
+      {row.status === 'done' && row.unknownNationality && (
+        <div>
+          <span
+            className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800"
+            title={row.warnings?.join('; ')}
+          >
+            <AlertTriangle className="w-2.5 h-2.5" />
+            Not in country table — review
+          </span>
+        </div>
+      )}
+      {row.status === 'done' &&
+        !row.unknownNationality &&
+        row.unclearFields?.includes('nationality') && (
+          <div>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+              <AlertTriangle className="w-2.5 h-2.5" />
+              Unclear nationality — review
+            </span>
+          </div>
+        )}
+    </div>
+  );
+}
+
 export function AllFilesDataSection() {
   const [config, setConfig] = useState<ExtractConfigResponse>({
     ok: true,
@@ -1822,61 +1890,17 @@ export function AllFilesDataSection() {
 
                       {/* Col 4: NATIONALITY */}
                       <td className="py-3 px-4">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-medium text-slate-700" dir="auto">
-                              {row.nationality || '-'}
-                            </span>
-                            {(row.nationality || row.originalScriptNationality) && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleCopyCellValue(
-                                    `cell:nat:${row.rowId}`,
-                                    row,
-                                    'nationality'
-                                  )
-                                }
-                                title="Copy nationality"
-                                aria-label="Copy nationality"
-                                className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
-                              >
-                                {copiedKey === `cell:nat:${row.rowId}` ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            )}
-                          </div>
-                          {row.originalScriptNationality &&
-                            row.originalScriptNationality !== row.nationality && (
-                              <div className="text-[11px] text-slate-500" dir="auto">
-                                {row.originalScriptNationality}
-                              </div>
-                            )}
-                          {row.status === 'done' && row.unknownNationality && (
-                            <div>
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800"
-                                title={row.warnings?.join('; ')}
-                              >
-                                <AlertTriangle className="w-2.5 h-2.5" />
-                                Not in country table — review
-                              </span>
-                            </div>
-                          )}
-                          {row.status === 'done' &&
-                            !row.unknownNationality &&
-                            row.unclearFields?.includes('nationality') && (
-                              <div>
-                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                                  <AlertTriangle className="w-2.5 h-2.5" />
-                                  Unclear nationality — review
-                                </span>
-                              </div>
-                            )}
-                        </div>
+                        <ExtractNationalityCell
+                          row={row}
+                          copiedKey={copiedKey}
+                          onCopy={() =>
+                            handleCopyCellValue(
+                              `cell:nat:${row.rowId}`,
+                              row,
+                              'nationality'
+                            )
+                          }
+                        />
                       </td>
 
                       {/* Col 5: ACTIONS */}

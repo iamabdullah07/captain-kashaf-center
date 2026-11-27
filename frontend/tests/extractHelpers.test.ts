@@ -1,4 +1,7 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { ExtractNationalityCell } from '../src/components/AllFilesDataSection';
 import {
   applyManualEditNormalization,
   buildExtractDedupSummary,
@@ -337,5 +340,44 @@ describe('Phase 2-4 Frontend Extract Helpers & Validation', () => {
       { name: 'Omar', idNumber: 'P98765432', idType: 'passport', nationality: 'Pakistan' }
     );
     expect(unclearPassport.needsReview).toBe(true);
+  });
+
+  it('renders only English nationality in ExtractNationalityCell without Arabic script line', () => {
+    const pkHtml = renderToStaticMarkup(
+      React.createElement(ExtractNationalityCell, {
+        row: {
+          rowId: 'row-pk',
+          status: 'done',
+          nationality: 'Pakistan',
+          originalScriptNationality: 'باكستان',
+          unknownNationality: false,
+          unclearFields: [],
+          warnings: [],
+        },
+        copiedKey: null,
+        onCopy: () => {},
+      })
+    );
+    expect(pkHtml).toContain('Pakistan');
+    expect(pkHtml).not.toContain('باكستان');
+    expect(pkHtml).toContain('aria-label="Copy nationality"');
+
+    const inHtml = renderToStaticMarkup(
+      React.createElement(ExtractNationalityCell, {
+        row: {
+          rowId: 'row-in',
+          status: 'done',
+          nationality: 'India',
+          originalScriptNationality: 'الهند',
+          unknownNationality: false,
+          unclearFields: [],
+          warnings: [],
+        },
+        copiedKey: null,
+        onCopy: () => {},
+      })
+    );
+    expect(inHtml).toContain('India');
+    expect(inHtml).not.toContain('الهند');
   });
 });
