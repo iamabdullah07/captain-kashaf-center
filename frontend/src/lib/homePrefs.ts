@@ -135,3 +135,79 @@ export function saveQrGeneratorPrefs(prefs: QrGeneratorPrefs): void {
   };
   writeStorageItem(QR_GENERATOR_PREFS_STORAGE_KEY, JSON.stringify(normalized));
 }
+
+// ---------------------------------------------------------------------------
+// QR Placement Prefs — position and size of the QR overlay on a document page
+// ---------------------------------------------------------------------------
+
+export interface QrPlacementPrefs {
+  /** Last QR x position as a fraction of page width [0..1] */
+  xFrac: number;
+  /** Last QR y position as a fraction of page height [0..1] */
+  yFrac: number;
+  /** Last QR width as a fraction of page width [0..1] */
+  wFrac: number;
+}
+
+export const QR_PLACEMENT_PREFS_KEY = 'cac_qr_placement_v1';
+
+/** Bottom-right area, medium size */
+export const DEFAULT_QR_PLACEMENT_PREFS: QrPlacementPrefs = {
+  xFrac: 0.72,
+  yFrac: 0.72,
+  wFrac: 0.18,
+};
+
+/** Allowed ranges for each field */
+const QR_FRAC_RANGES = {
+  xFrac: { min: 0, max: 0.96 },
+  yFrac: { min: 0, max: 0.96 },
+  wFrac: { min: 0.04, max: 0.85 },
+} as const;
+
+function isValidFrac(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+export function loadQrPlacementPrefs(): QrPlacementPrefs {
+  try {
+    const raw = readStorageItem(QR_PLACEMENT_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_QR_PLACEMENT_PREFS };
+    const parsed = JSON.parse(raw) as Partial<QrPlacementPrefs>;
+    return {
+      xFrac: isValidFrac(parsed.xFrac, QR_FRAC_RANGES.xFrac.min, QR_FRAC_RANGES.xFrac.max)
+        ? parsed.xFrac
+        : DEFAULT_QR_PLACEMENT_PREFS.xFrac,
+      yFrac: isValidFrac(parsed.yFrac, QR_FRAC_RANGES.yFrac.min, QR_FRAC_RANGES.yFrac.max)
+        ? parsed.yFrac
+        : DEFAULT_QR_PLACEMENT_PREFS.yFrac,
+      wFrac: isValidFrac(parsed.wFrac, QR_FRAC_RANGES.wFrac.min, QR_FRAC_RANGES.wFrac.max)
+        ? parsed.wFrac
+        : DEFAULT_QR_PLACEMENT_PREFS.wFrac,
+    };
+  } catch {
+    return { ...DEFAULT_QR_PLACEMENT_PREFS };
+  }
+}
+
+export function saveQrPlacementPrefs(prefs: QrPlacementPrefs): void {
+  const existing = loadQrPlacementPrefs();
+  const normalized: QrPlacementPrefs = {
+    xFrac: isValidFrac(prefs.xFrac, QR_FRAC_RANGES.xFrac.min, QR_FRAC_RANGES.xFrac.max)
+      ? prefs.xFrac
+      : existing.xFrac,
+    yFrac: isValidFrac(prefs.yFrac, QR_FRAC_RANGES.yFrac.min, QR_FRAC_RANGES.yFrac.max)
+      ? prefs.yFrac
+      : existing.yFrac,
+    wFrac: isValidFrac(prefs.wFrac, QR_FRAC_RANGES.wFrac.min, QR_FRAC_RANGES.wFrac.max)
+      ? prefs.wFrac
+      : existing.wFrac,
+  };
+  writeStorageItem(QR_PLACEMENT_PREFS_KEY, JSON.stringify(normalized));
+}
+
+export function resetQrPlacementPrefs(): QrPlacementPrefs {
+  const defaults = { ...DEFAULT_QR_PLACEMENT_PREFS };
+  writeStorageItem(QR_PLACEMENT_PREFS_KEY, JSON.stringify(defaults));
+  return defaults;
+}

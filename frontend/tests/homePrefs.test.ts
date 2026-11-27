@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_QR_GENERATOR_PREFS,
+  DEFAULT_QR_PLACEMENT_PREFS,
   loadHomeSection,
   loadQrGeneratorPrefs,
+  loadQrPlacementPrefs,
+  QR_PLACEMENT_PREFS_KEY,
+  resetQrPlacementPrefs,
   saveHomeSection,
   saveQrGeneratorPrefs,
+  saveQrPlacementPrefs,
 } from '../src/lib/homePrefs';
 
 function installMockWebStorage() {
@@ -97,5 +102,25 @@ describe('Home Section & Section 1 QR Preferences Persistence', () => {
   it('falls back to safe defaults if stored QR prefs JSON is corrupted', () => {
     localStorage.setItem('cac_qr_generator_prefs_v1', '{bad-json');
     expect(loadQrGeneratorPrefs()).toEqual(DEFAULT_QR_GENERATOR_PREFS);
+  });
+
+  it('persists, restores, validates, and resets QR PDF placement prefs in localStorage', () => {
+    expect(loadQrPlacementPrefs()).toEqual(DEFAULT_QR_PLACEMENT_PREFS);
+
+    saveQrPlacementPrefs({ xFrac: 0.04, yFrac: 0.06, wFrac: 0.24 });
+    expect(loadQrPlacementPrefs()).toEqual({ xFrac: 0.04, yFrac: 0.06, wFrac: 0.24 });
+
+    // Out-of-range or NaN values must not overwrite previously valid saved coords
+    saveQrPlacementPrefs({ xFrac: -0.5, yFrac: Number.NaN, wFrac: 2.5 });
+    expect(loadQrPlacementPrefs()).toEqual({ xFrac: 0.04, yFrac: 0.06, wFrac: 0.24 });
+
+    // Corrupted JSON falls back cleanly
+    localStorage.setItem(QR_PLACEMENT_PREFS_KEY, '{corrupt');
+    expect(loadQrPlacementPrefs()).toEqual(DEFAULT_QR_PLACEMENT_PREFS);
+
+    // Reset position restores defaults in storage
+    saveQrPlacementPrefs({ xFrac: 0.02, yFrac: 0.8, wFrac: 0.3 });
+    expect(resetQrPlacementPrefs()).toEqual(DEFAULT_QR_PLACEMENT_PREFS);
+    expect(loadQrPlacementPrefs()).toEqual(DEFAULT_QR_PLACEMENT_PREFS);
   });
 });

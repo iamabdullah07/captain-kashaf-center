@@ -19,9 +19,13 @@ interface PdfPageCanvasProps {
   selectedPlacementId: string | null;
   generatedQrDataUrl: string | null;
   disabled?: boolean;
+  fitContainerWidth?: boolean;
+  maxBaseWidthPx?: number;
+  showPageLabel?: boolean;
   onSelectPlacement: (id: string) => void;
   onUpdatePlacement: (id: string, next: Pick<PdfPlacement, 'x' | 'y' | 'w' | 'h'>) => void;
   onLiveSizeChange?: (id: string, liveWidthPx: number, pageCssWidth: number) => void;
+  onCanvasReady?: (canvas: HTMLCanvasElement) => void;
 }
 
 function DummyQrPlaceholder({ active }: { active: boolean }) {
@@ -66,14 +70,24 @@ function DummyQrPlaceholder({ active }: { active: boolean }) {
   );
 }
 
-const CORNER_HANDLE_STYLE = {
-  width: '12px',
-  height: '12px',
-  borderRadius: '9999px',
-  backgroundColor: '#D9A441',
-  border: '2px solid #0A1832',
-  boxShadow: '0 1px 3px rgba(10,24,50,0.35)',
+const CORNER_HIT_STYLE_BASE = {
+  width: '28px',
+  height: '28px',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  touchAction: 'none' as const,
+  zIndex: 30,
 };
+
+function CornerDotHandle() {
+  return (
+    <span
+      aria-hidden="true"
+      className="w-3.5 h-3.5 rounded-full bg-[#D9A441] border-2 border-[#0A1832] shadow-sm pointer-events-none block"
+    />
+  );
+}
 
 export function PdfPageCanvas({
   pdfDocument,
@@ -84,18 +98,48 @@ export function PdfPageCanvas({
   selectedPlacementId,
   generatedQrDataUrl,
   disabled = false,
+  fitContainerWidth = true,
+  maxBaseWidthPx = 560,
+  showPageLabel = false,
   onSelectPlacement,
   onUpdatePlacement,
   onLiveSizeChange,
+  onCanvasReady,
 }: PdfPageCanvasProps) {
+  const outerRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const onCanvasReadyRef = useRef(onCanvasReady);
+  onCanvasReadyRef.current = onCanvasReady;
 
-  const cssScale = (96 / 72) * zoom;
-  const cssWidth = Math.max(120, Math.round(pageGeom.displayedWidthPt * cssScale));
-  const cssHeight = Math.max(120, Math.round(pageGeom.displayedHeightPt * cssScale));
+  const [containerWidth, setContainerWidth] = useState<number>(maxBaseWidthPx);
 
-  const [isVisible, setIsVisible] = useState(pageGeom.pageIndex === 0);
+  useEffect(() => {
+    const el = outerRef.current;
+    if (!el || !fitContainerWidth) return;
+
+    const updateWidth = () => {
+      const w = el.clientWidth;
+      if (w > 0) setContainerWidth(w);
+    };
+
+    updateWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fitContainerWidth]);
+
+  const rawScaleAt100 = 96 / 72;
+  const fitCapWidth = Math.max(220, Math.min(maxBaseWidthPx, containerWidth - 8));
+  const baseScale = fitContainerWidth
+    ? Math.min(rawScaleAt100, fitCapWidth / Math.max(1, pageGeom.displayedWidthPt))
+    : rawScaleAt100;
+  const cssScale = baseScale * zoom;
+  const cssWidth = Math.max(140, Math.round(pageGeom.displayedWidthPt * cssScale));
+  const cssHeight = Math.max(140, Math.round(pageGeom.displayedHeightPt * cssScale));
+
+  const [isVisible, setIsVisible] = useState(true);
   const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number }>({
     width: cssWidth,
     height: cssHeight,
@@ -163,8 +207,8 @@ export function PdfPageCanvas({
         if (cancelled) return;
 
         const baseViewport = loadedPage.getViewport({ scale: 1 });
-        const desiredCssWidth = pageGeom.displayedWidthPt * cssScale;
-        const desiredCssHeight = pageGeom.displayedHeightPt * cssScale;
+        const desiredCssWidth = cssWidth;
+        const desiredCssHeight = cssHeight;
         const backingDpr = computeClampedCanvasBackingScale({
           cssWidth: desiredCssWidth,
           cssHeight: desiredCssHeight,
@@ -196,12 +240,13 @@ export function PdfPageCanvas({
           return;
         }
 
-        const displayCtx = displayCanvas.getContext('2d');
+        const displayCtx = displayCanvas.getContext('2d', { willReadFrequently: true });
         if (displayCtx) {
           displayCanvas.width = offscreen.width;
           displayCanvas.height = offscreen.height;
           displayCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
           displayCtx.drawImage(offscreen, 0, 0);
+          onCanvasReadyRef.current?.(displayCanvas);
         }
         offscreen.width = 0;
         offscreen.height = 0;
@@ -235,7 +280,7 @@ export function PdfPageCanvas({
         }
       }
     };
-  }, [pdfDocument, pageGeom, zoom, isVisible]);
+  }, [pdfDocument, pageGeom, cssWidth, cssHeight, isVisible]);
 
   const pageRectW = measuredSize.width || cssWidth;
   const pageRectH = measuredSize.height || cssHeight;
@@ -245,10 +290,20 @@ export function PdfPageCanvas({
 
   const cornerHandles = useMemo(
     () => ({
-      topLeft: CORNER_HANDLE_STYLE,
-      topRight: CORNER_HANDLE_STYLE,
-      bottomLeft: CORNER_HANDLE_STYLE,
-      bottomRight: CORNER_HANDLE_STYLE,
+      topLeft: { ...CORNER_HIT_STYLE_BASE, top: '-12px', left: '-12px' },
+      topRight: { ...CORNER_HIT_STYLE_BASE, top: '-12px', right: '-12px' },
+      bottomLeft: { ...CORNER_HIT_STYLE_BASE, bottom: '-12px', left: '-12px' },
+      bottomRight: { ...CORNER_HIT_STYLE_BASE, bottom: '-12px', right: '-12px' },
+    }),
+    []
+  );
+
+  const cornerHandleComponents = useMemo(
+    () => ({
+      topLeft: <CornerDotHandle />,
+      topRight: <CornerDotHandle />,
+      bottomLeft: <CornerDotHandle />,
+      bottomRight: <CornerDotHandle />,
     }),
     []
   );
@@ -276,23 +331,27 @@ export function PdfPageCanvas({
   };
 
   return (
-    <div className="flex flex-col items-center gap-1.5">
-      <div className="text-[11px] font-semibold text-slate-500">
-        Page {pageGeom.pageIndex + 1}
-        {pageGeom.rotation !== 0 ? ` (${pageGeom.rotation}° rotated)` : ''}
-      </div>
+    <div ref={outerRef} className="w-full flex flex-col items-center gap-1.5">
+      {showPageLabel && (
+        <div className="text-[11px] font-semibold text-slate-500">
+          Page {pageGeom.pageIndex + 1}
+          {pageGeom.rotation !== 0 ? ` (${pageGeom.rotation}° rotated)` : ''}
+        </div>
+      )}
 
       <div
         ref={wrapperRef}
         data-page-index={pageGeom.pageIndex}
         style={{ width: `${cssWidth}px`, height: `${cssHeight}px` }}
-        className="relative bg-white shadow-md border border-slate-300 select-none overflow-hidden"
+        className="relative bg-white shadow-md border border-slate-300 select-none"
       >
-        <canvas
-          ref={canvasRef}
-          style={{ width: `${cssWidth}px`, height: `${cssHeight}px` }}
-          className="block w-full h-full pointer-events-none"
-        />
+        <div className="w-full h-full overflow-hidden pointer-events-none">
+          <canvas
+            ref={canvasRef}
+            style={{ width: `${cssWidth}px`, height: `${cssHeight}px` }}
+            className="block w-full h-full pointer-events-none"
+          />
+        </div>
 
         {placements.map((placement) => {
           const boxX = placement.x * pageRectW;
@@ -302,7 +361,7 @@ export function PdfPageCanvas({
 
           return (
             <Rnd
-              key={`${placement.id}-${Math.round(pageRectW)}`}
+              key={placement.id}
               size={{ width: boxSide, height: boxSide }}
               position={{ x: boxX, y: boxY }}
               minWidth={minCssPx}
@@ -327,6 +386,7 @@ export function PdfPageCanvas({
                     }
               }
               resizeHandleStyles={cornerHandles}
+              resizeHandleComponent={cornerHandleComponents}
               onDragStart={() => onSelectPlacement(placement.id)}
               onDragStop={(_e, data) => {
                 commitFromCssBox(placement.id, data.x, data.y, boxSide);
@@ -344,7 +404,7 @@ export function PdfPageCanvas({
                 commitFromCssBox(placement.id, position.x, position.y, side);
               }}
               style={{ zIndex: active ? 20 : 10, touchAction: 'none' }}
-              className={`group ${active ? 'ring-2 ring-[#D9A441]/60' : ''}`}
+              className={`group ${active ? 'ring-2 ring-[#D9A441]' : ''}`}
             >
               {generatedQrDataUrl ? (
                 <div className="w-full h-full bg-white border border-slate-200 pointer-events-none">

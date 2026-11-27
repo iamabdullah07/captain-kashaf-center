@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
@@ -7,6 +7,8 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -14,9 +16,11 @@ import {
   FileText,
   Info,
   Loader2,
+  Move,
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Trash2,
   Upload,
@@ -40,15 +44,21 @@ import {
   validateEditableDocFile,
   type EditableDocKind,
 } from '../lib/fileCheck';
+import { loadQrPlacementPrefs, saveQrPlacementPrefs } from '../lib/homePrefs';
 import {
+  checkQrRegionDark,
+  clampSquarePlacement,
   copyPlacementToPage,
   createDefaultPage1Placement,
+  createPlacementFromPrefs,
   getPlacementPrintCm,
+  getQrWidthPctBounds,
   inspectPdfForEditing,
   PT_PER_CM,
   type PdfInspectionResult,
   type PdfPlacement,
 } from '../lib/pdfEditor';
+import { generateVerifiedQr } from '../lib/qrEngine';
 import { PdfPageCanvas } from './PdfPageCanvas';
 import { TurnstileBox } from './TurnstileBox';
 
@@ -88,12 +98,14 @@ export function DocumentQrEditor() {
   const [inspection, setInspection] = useState<PdfInspectionResult | null>(null);
 
   const [zoom, setZoom] = useState<number>(1);
-  const [jumpPageInput, setJumpPageInput] = useState('1');
+  const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [copyPageInput, setCopyPageInput] = useState('2');
 
   const [placements, setPlacements] = useState<PdfPlacement[]>([]);
   const [selectedPlacementId, setSelectedPlacementId] = useState<string | null>(null);
   const [liveCmOverride, setLiveCmOverride] = useState<{ id: string; cm: number } | null>(null);
+  const [isDarkRegion, setIsDarkRegion] = useState(false);
+  const [pendingAutoOpenPdf, setPendingAutoOpenPdf] = useState<File | null>(null);
 
   // Final generated state
   const [generating, setGenerating] = useState(false);
@@ -107,8 +119,8 @@ export function DocumentQrEditor() {
   const [deletedMessage, setDeletedMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const [scrollRootEl, setScrollRootEl] = useState<HTMLElement | null>(null);
+  const pageCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const openReqIdRef = useRef(0);
 
   useEffect(() => {
     let mounted = true;
@@ -137,20 +149,25 @@ export function DocumentQrEditor() {
   }, [finalPdfUrl]);
 
   const resetEditorSession = () => {
+    openReqIdRef.current += 1;
     if (pdfDocument) {
       pdfDocument.loadingTask.destroy().catch(() => {});
     }
     if (finalPdfUrl) {
       URL.revokeObjectURL(finalPdfUrl);
     }
+    pageCanvasRef.current = null;
+    setPendingAutoOpenPdf(null);
     setOriginalRecord(null);
     setSourceKind(null);
     setWorkingPdfBytes(null);
     setPdfDocument(null);
     setInspection(null);
+    setCurrentPageIndex(0);
     setPlacements([]);
     setSelectedPlacementId(null);
     setLiveCmOverride(null);
+    setIsDarkRegion(false);
     setGeneratedQrDataUrl(null);
     setSavedPdfReady(false);
     setFinalPdfUrl(null);
@@ -158,6 +175,111 @@ export function DocumentQrEditor() {
     setError(null);
     setUploadProgress(0);
   };
+
+  const openDocumentSession = useCallback(
+    async (file: File, kind: EditableDocKind, token: string) => {
+      const reqId = ++openReqIdRef.current;
+      setError(null);
+      setPendingAutoOpenPdf(null);
+
+      if (kind === 'word' && wordToPdfEnabled === false) {
+        setError(
+          'Word-to-PDF conversion is coming soon on this server. Please export your Word document as a PDF first and upload the PDF here.'
+        );
+        return;
+      }
+
+      if (TURNSTILE_SITE_KEY && !token) {
+        setError('Please complete the security verification check.');
+        return;
+      }
+
+      setPreparing(true);
+      setUploadProgress(0);
+      let uploadedRecordToCleanup: CreatedQrRecord | null = null;
+
+      try {
+        const prepared = await prepareDocumentForEditor({
+          file,
+          kind,
+          turnstileToken: token,
+          onStage: setPrepareStage,
+          onProgress: (pct) => {
+            if (openReqIdRef.current === reqId) setUploadProgress(pct);
+          },
+        });
+        uploadedRecordToCleanup = prepared.originalRecord;
+
+        setPrepareStage('Generating QR & loading PDF pages...');
+        const verifiedQr = generateVerifiedQr({
+          shortUrl: prepared.originalRecord.shortUrl,
+          sizePx: 1000,
+          errorCorrection: 'M',
+          fgColor: '#0A1832',
+          bgColor: '#FFFFFF',
+          safeMargin: true,
+        });
+
+        // Pass a copy (.slice()) because pdf.js transfers the ArrayBuffer to its worker thread
+        const loadingTask = pdfjsLib.getDocument({ data: prepared.pdfBytes.slice() });
+        const loadedPdf = await loadingTask.promise;
+
+        if (openReqIdRef.current !== reqId) {
+          await loadingTask.destroy().catch(() => {});
+          if (uploadedRecordToCleanup) {
+            void deleteUploadedItem(
+              uploadedRecordToCleanup.id,
+              uploadedRecordToCleanup.deleteToken
+            ).catch(() => {});
+          }
+          return;
+        }
+
+        if (prepared.inspection.pageCount !== loadedPdf.numPages) {
+          await loadingTask.destroy().catch(() => {});
+          throw new Error('Converted PDF page count did not match.');
+        }
+
+        const page1 = prepared.inspection.pages[0];
+        const restoredPlacement = createPlacementFromPrefs(
+          page1,
+          loadQrPlacementPrefs(),
+          `qr-${crypto.randomUUID()}`
+        );
+
+        uploadedRecordToCleanup = null;
+        setOriginalRecord(prepared.originalRecord);
+        setWorkingPdfBytes(prepared.pdfBytes);
+        setPdfDocument(loadedPdf);
+        setInspection(prepared.inspection);
+        setSourceKind(kind);
+        setZoom(1);
+        setCurrentPageIndex(0);
+        setCopyPageInput(prepared.inspection.pageCount > 1 ? '2' : '1');
+        setPlacements([restoredPlacement]);
+        setSelectedPlacementId(restoredPlacement.id);
+        setGeneratedQrDataUrl(verifiedQr.pngDataUrl);
+        setTurnstileResetKey((k) => k + 1);
+      } catch (err) {
+        if (uploadedRecordToCleanup) {
+          void deleteUploadedItem(
+            uploadedRecordToCleanup.id,
+            uploadedRecordToCleanup.deleteToken
+          ).catch(() => {});
+        }
+        if (openReqIdRef.current === reqId) {
+          setError(err instanceof Error ? err.message : 'Unable to open document in PDF editor.');
+          setTurnstileResetKey((k) => k + 1);
+        }
+      } finally {
+        if (openReqIdRef.current === reqId) {
+          setPreparing(false);
+          setPrepareStage('');
+        }
+      }
+    },
+    [wordToPdfEnabled]
+  );
 
   const handleFilePicked = async (file: File | undefined) => {
     if (!file) return;
@@ -185,89 +307,52 @@ export function DocumentQrEditor() {
     setError(null);
     setSelectedFile(file);
     setSelectedKind(check.kind);
+
+    if (check.kind === 'pdf') {
+      if (!TURNSTILE_SITE_KEY || turnstileToken) {
+        void openDocumentSession(file, 'pdf', turnstileToken);
+      } else {
+        setPendingAutoOpenPdf(file);
+      }
+    }
   };
+
+  useEffect(() => {
+    if (!pendingAutoOpenPdf || preparing) return;
+    if (TURNSTILE_SITE_KEY && !turnstileToken) return;
+    const fileToOpen = pendingAutoOpenPdf;
+    setPendingAutoOpenPdf(null);
+    void openDocumentSession(fileToOpen, 'pdf', turnstileToken);
+  }, [pendingAutoOpenPdf, preparing, turnstileToken, openDocumentSession]);
 
   const handleOpenDocument = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedFile || !selectedKind) return;
-    setError(null);
-
-    if (selectedKind === 'word' && wordToPdfEnabled === false) {
-      setError(
-        'Word-to-PDF conversion is coming soon on this server. Please export your Word document as a PDF first and upload the PDF here.'
-      );
-      return;
-    }
-
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
-      setError('Please complete the security verification check.');
-      return;
-    }
-
-    setPreparing(true);
-    setUploadProgress(0);
-    let uploadedRecordToCleanup: CreatedQrRecord | null = null;
-
-    try {
-      const prepared = await prepareDocumentForEditor({
-        file: selectedFile,
-        kind: selectedKind,
-        turnstileToken,
-        onStage: setPrepareStage,
-        onProgress: setUploadProgress,
-      });
-      uploadedRecordToCleanup = prepared.originalRecord;
-
-      setPrepareStage('Loading PDF pages...');
-      // Pass a copy (.slice()) because pdf.js transfers the ArrayBuffer to its worker thread
-      const loadingTask = pdfjsLib.getDocument({ data: prepared.pdfBytes.slice() });
-      const loadedPdf = await loadingTask.promise;
-
-      if (prepared.inspection.pageCount !== loadedPdf.numPages) {
-        await loadingTask.destroy().catch(() => {});
-        throw new Error('Converted PDF page count did not match.');
-      }
-
-      const page1 = prepared.inspection.pages[0];
-      const defaultPlacement = createDefaultPage1Placement(page1, `qr-${crypto.randomUUID()}`);
-
-      // Pick comfortable initial zoom (roughly fits ~640px viewer width without exceeding 100%)
-      const page1CssAt100 = page1.displayedWidthPt * (96 / 72);
-      const fitZoom = page1CssAt100 > 680 ? Number(Math.max(0.5, Math.min(1, 640 / page1CssAt100)).toFixed(2)) : 1;
-
-      uploadedRecordToCleanup = null;
-      setOriginalRecord(prepared.originalRecord);
-      setWorkingPdfBytes(prepared.pdfBytes);
-      setPdfDocument(loadedPdf);
-      setInspection(prepared.inspection);
-      setSourceKind(selectedKind);
-      setZoom(fitZoom);
-      setJumpPageInput('1');
-      setCopyPageInput(prepared.inspection.pageCount > 1 ? '2' : '1');
-      setPlacements([defaultPlacement]);
-      setSelectedPlacementId(defaultPlacement.id);
-      setTurnstileResetKey((k) => k + 1);
-    } catch (err) {
-      if (uploadedRecordToCleanup) {
-        void deleteUploadedItem(uploadedRecordToCleanup.id, uploadedRecordToCleanup.deleteToken).catch(() => {});
-      }
-      setError(err instanceof Error ? err.message : 'Unable to open document in PDF editor.');
-      setTurnstileResetKey((k) => k + 1);
-    } finally {
-      setPreparing(false);
-      setPrepareStage('');
-    }
+    await openDocumentSession(selectedFile, selectedKind, turnstileToken);
   };
 
-  const activePlacement = useMemo(
-    () => placements.find((p) => p.id === selectedPlacementId) ?? placements[0] ?? null,
-    [placements, selectedPlacementId]
-  );
+  const activePlacement = useMemo(() => {
+    const onCurrentPage = placements.find(
+      (p) => p.pageIndex === currentPageIndex && p.id === selectedPlacementId
+    );
+    if (onCurrentPage) return onCurrentPage;
+    return (
+      placements.find((p) => p.pageIndex === currentPageIndex) ??
+      placements.find((p) => p.id === selectedPlacementId) ??
+      placements[0] ??
+      null
+    );
+  }, [placements, selectedPlacementId, currentPageIndex]);
 
   const activePageGeom = useMemo(() => {
     if (!inspection || !activePlacement) return null;
     return inspection.pages[activePlacement.pageIndex] ?? null;
   }, [inspection, activePlacement]);
+
+  const currentPageGeom = useMemo(() => {
+    if (!inspection) return null;
+    return inspection.pages[currentPageIndex] ?? inspection.pages[0] ?? null;
+  }, [inspection, currentPageIndex]);
 
   const activeSizeDisplay = useMemo(() => {
     if (!activePlacement || !activePageGeom) return null;
@@ -277,20 +362,81 @@ export function DocumentQrEditor() {
     return getPlacementPrintCm(activePlacement, activePageGeom);
   }, [activePlacement, activePageGeom, liveCmOverride]);
 
-  const scrollToPage = (pageIndex: number) => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const target = container.querySelector(`[data-page-index="${pageIndex}"]`);
-    if (target instanceof HTMLElement) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const evaluateDarkUnderPlacement = useCallback(
+    (target: PdfPlacement | null) => {
+      const canvas = pageCanvasRef.current;
+      if (!canvas || !target || target.pageIndex !== currentPageIndex) {
+        setIsDarkRegion(false);
+        return;
+      }
+      setIsDarkRegion(checkQrRegionDark(canvas, target));
+    },
+    [currentPageIndex]
+  );
+
+  useEffect(() => {
+    evaluateDarkUnderPlacement(activePlacement);
+  }, [activePlacement, evaluateDarkUnderPlacement]);
+
+  const handleCanvasReady = useCallback(
+    (canvas: HTMLCanvasElement) => {
+      pageCanvasRef.current = canvas;
+      evaluateDarkUnderPlacement(activePlacement);
+    },
+    [activePlacement, evaluateDarkUnderPlacement]
+  );
+
+  const goToPage = (pageIndex: number) => {
+    if (!inspection) return;
+    const safeIdx = Math.max(0, Math.min(inspection.pageCount - 1, pageIndex));
+    if (safeIdx === currentPageIndex) return;
+    const targetPage = inspection.pages[safeIdx];
+    if (!targetPage) return;
+
+    pageCanvasRef.current = null;
+    setIsDarkRegion(false);
+    setLiveCmOverride(null);
+    setCurrentPageIndex(safeIdx);
+
+    if (placements.length === 1) {
+      const only = placements[0];
+      const moved = createPlacementFromPrefs(
+        targetPage,
+        { xFrac: only.x, yFrac: only.y, wFrac: only.w },
+        only.id
+      );
+      setPlacements([moved]);
+      setSelectedPlacementId(moved.id);
+    } else {
+      const existingOnTarget = placements.find((p) => p.pageIndex === safeIdx);
+      if (existingOnTarget) {
+        setSelectedPlacementId(existingOnTarget.id);
+      }
     }
   };
 
   const handleUpdatePlacement = (id: string, next: Pick<PdfPlacement, 'x' | 'y' | 'w' | 'h'>) => {
     setLiveCmOverride(null);
+    setSavedPdfReady(false);
     setPlacements((prev) =>
       prev.map((item) => (item.id === id ? { ...item, ...next } : item))
     );
+    saveQrPlacementPrefs({ xFrac: next.x, yFrac: next.y, wFrac: next.w });
+  };
+
+  const handleResetPosition = () => {
+    if (!currentPageGeom) return;
+    setLiveCmOverride(null);
+    setSavedPdfReady(false);
+    const targetId = activePlacement?.id ?? `qr-${crypto.randomUUID()}`;
+    const fresh = createDefaultPage1Placement(currentPageGeom, targetId);
+    if (placements.some((p) => p.id === targetId && p.pageIndex === currentPageIndex)) {
+      setPlacements((prev) => prev.map((p) => (p.id === targetId ? fresh : p)));
+    } else {
+      setPlacements((prev) => [...prev, fresh]);
+    }
+    setSelectedPlacementId(fresh.id);
+    saveQrPlacementPrefs({ xFrac: fresh.x, yFrac: fresh.y, wFrac: fresh.w });
   };
 
   const handleLiveSizeChange = (id: string, liveWidthPx: number, pageCssWidth: number) => {
@@ -318,10 +464,10 @@ export function DocumentQrEditor() {
       `qr-${crypto.randomUUID()}`
     );
     setError(null);
+    setSavedPdfReady(false);
     setPlacements((prev) => [...prev, copied]);
     setSelectedPlacementId(copied.id);
-    setJumpPageInput(String(pageNum));
-    setTimeout(() => scrollToPage(targetIdx), 50);
+    goToPage(targetIdx);
   };
 
   const handleCopyToAllPages = () => {
@@ -341,11 +487,13 @@ export function DocumentQrEditor() {
     }
     if (additions.length === 0) return;
     setError(null);
+    setSavedPdfReady(false);
     setPlacements((prev) => [...prev, ...additions]);
   };
 
   const handleRemovePlacement = (id: string) => {
     if (placements.length <= 1) return;
+    setSavedPdfReady(false);
     const remaining = placements.filter((p) => p.id !== id);
     setPlacements(remaining);
     if (selectedPlacementId === id) {
@@ -353,12 +501,16 @@ export function DocumentQrEditor() {
     }
   };
 
-  const handleAddOnPage1 = () => {
-    if (!inspection) return;
-    const next = createDefaultPage1Placement(inspection.pages[0], `qr-${crypto.randomUUID()}`);
+  const handlePlaceOnCurrentPage = () => {
+    if (!currentPageGeom) return;
+    setSavedPdfReady(false);
+    const next = createPlacementFromPrefs(
+      currentPageGeom,
+      loadQrPlacementPrefs(),
+      `qr-${crypto.randomUUID()}`
+    );
     setPlacements((prev) => [...prev, next]);
     setSelectedPlacementId(next.id);
-    setTimeout(() => scrollToPage(0), 50);
   };
 
   const handleGenerateAndSave = async () => {
@@ -586,6 +738,13 @@ export function DocumentQrEditor() {
 
           <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileResetKey} />
 
+          {pendingAutoOpenPdf && TURNSTILE_SITE_KEY && !turnstileToken && (
+            <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+              Complete the security check above — your PDF editor and QR code will open
+              automatically.
+            </div>
+          )}
+
           {preparing && (
             <div className="space-y-1.5">
               <div className="flex justify-between text-xs font-semibold text-[#0A1832]">
@@ -703,37 +862,6 @@ export function DocumentQrEditor() {
             </button>
           </div>
 
-          {inspection!.pageCount > 1 && (
-            <div className="inline-flex items-center gap-1.5 bg-slate-100 rounded-xl px-2.5 py-1 text-xs">
-              <span className="text-slate-500 font-semibold">Page</span>
-              <input
-                type="number"
-                min={1}
-                max={inspection!.pageCount}
-                value={jumpPageInput}
-                onChange={(e) => setJumpPageInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const p = Number.parseInt(jumpPageInput, 10);
-                    if (p >= 1 && p <= inspection!.pageCount) scrollToPage(p - 1);
-                  }
-                }}
-                aria-label="Jump to page number"
-                className="w-12 bg-white border border-slate-200 rounded-md px-1.5 py-0.5 text-center font-bold text-[#0A1832]"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  const p = Number.parseInt(jumpPageInput, 10);
-                  if (p >= 1 && p <= inspection!.pageCount) scrollToPage(p - 1);
-                }}
-                className="font-bold text-[#0A1832] hover:text-[#D9A441] cursor-pointer"
-              >
-                Go
-              </button>
-            </div>
-          )}
-
           <button
             type="button"
             onClick={() => {
@@ -763,166 +891,271 @@ export function DocumentQrEditor() {
         <div className="flex items-start gap-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600">
           <Info className="w-4 h-4 text-[#D9A441] shrink-0 mt-0.5" />
           <span>
-            Converted from Word to PDF — please review page layout before pressing Generate. Output
+            Converted from Word to PDF — please review page layout before downloading. Output
             downloads as a PDF.
           </span>
         </div>
       )}
 
-      {/* Main Editor Grid: PDF Canvas + Controls Sidebar */}
+      {/* Main Editor Grid: Single-Page PDF Canvas + Controls Sidebar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div
-          ref={(el) => {
-            scrollContainerRef.current = el;
-            setScrollRootEl(el);
-          }}
-          className="lg:col-span-8 bg-slate-200/75 border border-slate-300/80 rounded-2xl p-4 sm:p-6 max-h-[75vh] overflow-auto space-y-6"
-        >
-          {inspection!.pages.map((pageGeom) => (
-            <PdfPageCanvas
-              key={pageGeom.pageIndex}
-              pdfDocument={pdfDocument!}
-              pageGeom={pageGeom}
-              zoom={zoom}
-              scrollRoot={scrollRootEl}
-              placements={placements.filter((p) => p.pageIndex === pageGeom.pageIndex)}
-              selectedPlacementId={selectedPlacementId}
-              generatedQrDataUrl={generatedQrDataUrl}
-              disabled={savedPdfReady}
-              onSelectPlacement={setSelectedPlacementId}
-              onUpdatePlacement={handleUpdatePlacement}
-              onLiveSizeChange={handleLiveSizeChange}
-            />
-          ))}
+        <div className="lg:col-span-8 bg-slate-100/90 border border-slate-300/80 rounded-2xl p-3.5 sm:p-5 space-y-4">
+          {/* Page Navigation Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Previous page"
+                disabled={currentPageIndex <= 0}
+                onClick={() => goToPage(currentPageIndex - 1)}
+                className="p-2 rounded-xl border border-slate-200 bg-white hover:border-[#0A1832] text-[#0A1832] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="text-xs sm:text-sm font-bold text-[#0A1832] px-2">
+                Page {currentPageIndex + 1} of {inspection!.pageCount}
+              </span>
+              <button
+                type="button"
+                aria-label="Next page"
+                disabled={currentPageIndex >= inspection!.pageCount - 1}
+                onClick={() => goToPage(currentPageIndex + 1)}
+                className="p-2 rounded-xl border border-slate-200 bg-white hover:border-[#0A1832] text-[#0A1832] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+              <Move className="w-3.5 h-3.5 text-[#D9A441]" />
+              <span>Drag &middot; corner to resize</span>
+            </span>
+          </div>
+
+          <div className="overflow-auto flex justify-center">
+            {currentPageGeom && (
+              <PdfPageCanvas
+                key={`editor-page-${currentPageIndex}`}
+                pdfDocument={pdfDocument!}
+                pageGeom={currentPageGeom}
+                zoom={zoom}
+                scrollRoot={null}
+                fitContainerWidth={true}
+                maxBaseWidthPx={560}
+                showPageLabel={false}
+                placements={placements.filter((p) => p.pageIndex === currentPageIndex)}
+                selectedPlacementId={selectedPlacementId}
+                generatedQrDataUrl={generatedQrDataUrl}
+                disabled={generating}
+                onSelectPlacement={setSelectedPlacementId}
+                onUpdatePlacement={handleUpdatePlacement}
+                onLiveSizeChange={handleLiveSizeChange}
+                onCanvasReady={handleCanvasReady}
+              />
+            )}
+          </div>
         </div>
 
-        {/* Right Sidebar: Inspector, Copy to Page N, Generate & Download */}
+        {/* Right Sidebar: Size Slider, Reset Position, Copy to Page N, Download PDF with QR */}
         <aside className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 shadow-[0_12px_35px_-12px_rgba(10,24,50,0.08)] p-5 space-y-5">
           <div>
             <h3 className="text-base font-bold text-[#0A1832] flex items-center gap-2">
               <QrCode className="w-4 h-4 text-[#D9A441]" />
-              <span>QR Placement</span>
+              <span>Place the QR on your PDF</span>
             </h3>
             <p className="text-xs text-slate-500 mt-1">
-              {savedPdfReady
-                ? 'Real QR code embedded in the PDF below (opens your original uploaded file).'
-                : 'Drag the preview box and resize from any corner (square-locked, min 2.5 cm).'}
+              Drag the QR anywhere on the page and resize from any corner or using the slider below.
             </p>
           </div>
 
-          {activePlacement && activeSizeDisplay && (
-            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-2 text-xs">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Selected Page</span>
-                <strong className="text-[#0A1832]">
-                  Page {activePlacement.pageIndex + 1} of {inspection!.pageCount}
-                </strong>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Print Size</span>
-                <strong className="text-[#0A1832]">
-                  {activeSizeDisplay.widthCm} &times; {activeSizeDisplay.heightCm} cm
-                </strong>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Total QR Boxes</span>
-                <strong className="text-[#0A1832]">{placements.length}</strong>
-              </div>
+          {activePlacement && activePageGeom && activeSizeDisplay && (
+            (() => {
+              const { minPct, maxPct } = getQrWidthPctBounds(activePageGeom);
+              const sliderPct = Math.max(
+                minPct,
+                Math.min(maxPct, Math.round(activePlacement.w * 100))
+              );
+              return (
+                <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-3 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Selected Page</span>
+                    <strong className="text-[#0A1832]">
+                      Page {activePlacement.pageIndex + 1} of {inspection!.pageCount}
+                    </strong>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="editor-qr-size-slider" className="font-semibold text-slate-600">
+                        QR size on the page
+                      </label>
+                      <strong className="font-mono text-[#0A1832]">
+                        {activeSizeDisplay.widthCm.toFixed(1)} cm &middot; {sliderPct}%
+                      </strong>
+                    </div>
+                    <input
+                      id="editor-qr-size-slider"
+                      type="range"
+                      min={minPct}
+                      max={maxPct}
+                      step={1}
+                      value={sliderPct}
+                      onInput={(e) => {
+                        const pct = Number((e.target as HTMLInputElement).value) / 100;
+                        const clamped = clampSquarePlacement(
+                          {
+                            x: activePlacement.x,
+                            y: activePlacement.y,
+                            w: pct,
+                            h:
+                              (pct * activePageGeom.displayedWidthPt) /
+                              Math.max(1, activePageGeom.displayedHeightPt),
+                          },
+                          activePageGeom
+                        );
+                        handleUpdatePlacement(activePlacement.id, clamped);
+                      }}
+                      onChange={(e) => {
+                        const pct = Number(e.target.value) / 100;
+                        const clamped = clampSquarePlacement(
+                          {
+                            x: activePlacement.x,
+                            y: activePlacement.y,
+                            w: pct,
+                            h:
+                              (pct * activePageGeom.displayedWidthPt) /
+                              Math.max(1, activePageGeom.displayedHeightPt),
+                          },
+                          activePageGeom
+                        );
+                        handleUpdatePlacement(activePlacement.id, clamped);
+                      }}
+                      className="w-full h-2.5 accent-[#D9A441] cursor-pointer touch-pan-y"
+                    />
+                    <div className="flex justify-between text-[10px] text-slate-400">
+                      <span>Min ({minPct}%)</span>
+                      <span>Large ({maxPct}%)</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleResetPosition}
+                    className="w-full py-2 px-3 rounded-xl border border-slate-200 bg-white hover:border-[#0A1832] text-xs font-bold text-slate-700 hover:text-[#0A1832] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset position</span>
+                  </button>
+                </div>
+              );
+            })()
+          )}
+
+          {isDarkRegion && (
+            <div
+              role="status"
+              className="flex items-start gap-2 bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-900 leading-relaxed"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Dark content detected under QR:</strong> move the QR to a lighter area or
+                margin so phone cameras can scan reliably.
+              </span>
             </div>
           )}
 
           {/* Copy to Page N & Placed List */}
-          {!savedPdfReady && (
-            <div className="space-y-3 border-t border-slate-100 pt-4">
-              {inspection!.pageCount > 1 && (
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-slate-600">
-                    Copy QR to another page
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={1}
-                      max={inspection!.pageCount}
-                      value={copyPageInput}
-                      onChange={(e) => setCopyPageInput(e.target.value)}
-                      aria-label="Copy to page number"
-                      className="w-20 px-2.5 py-2 rounded-xl border border-slate-300 text-sm font-bold text-[#0A1832] text-center"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCopyToPage}
-                      disabled={!activePlacement}
-                      className="flex-1 py-2 px-3 rounded-xl border border-[#0A1832] text-[#0A1832] hover:bg-[#0A1832] hover:text-white text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Copy to Page {copyPageInput}</span>
-                    </button>
-                  </div>
+          <div className="space-y-3 border-t border-slate-100 pt-4">
+            {inspection!.pageCount > 1 && (
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-600">
+                  Multi-page options
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={inspection!.pageCount}
+                    value={copyPageInput}
+                    onChange={(e) => setCopyPageInput(e.target.value)}
+                    aria-label="Copy to page number"
+                    className="w-20 px-2.5 py-2 rounded-xl border border-slate-300 text-sm font-bold text-[#0A1832] text-center"
+                  />
                   <button
                     type="button"
-                    onClick={handleCopyToAllPages}
+                    onClick={handleCopyToPage}
                     disabled={!activePlacement}
-                    className="w-full py-2 px-3 rounded-xl border border-slate-200 hover:border-[#0A1832] text-xs font-semibold text-slate-600 hover:text-[#0A1832] transition cursor-pointer"
+                    className="flex-1 py-2 px-3 rounded-xl border border-[#0A1832] text-[#0A1832] hover:bg-[#0A1832] hover:text-white text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer"
                   >
-                    Copy to All Remaining Pages
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Copy to Page {copyPageInput}</span>
                   </button>
                 </div>
-              )}
+                <button
+                  type="button"
+                  onClick={handleCopyToAllPages}
+                  disabled={!activePlacement}
+                  className="w-full py-2 px-3 rounded-xl border border-slate-200 hover:border-[#0A1832] text-xs font-semibold text-slate-600 hover:text-[#0A1832] transition cursor-pointer"
+                >
+                  Copy to All Remaining Pages
+                </button>
+              </div>
+            )}
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-                  <span>Active Placements</span>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
+                <span>Placed QR Codes ({placements.length})</span>
+                {!placements.some((p) => p.pageIndex === currentPageIndex) && (
                   <button
                     type="button"
-                    onClick={handleAddOnPage1}
+                    onClick={handlePlaceOnCurrentPage}
                     className="text-[11px] font-bold text-[#0A1832] hover:text-[#D9A441] cursor-pointer"
                   >
-                    + Add on Page 1
+                    + Place on Page {currentPageIndex + 1}
                   </button>
-                </div>
-                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-                  {placements.map((p, idx) => {
-                    const geom = inspection!.pages[p.pageIndex];
-                    const cm = geom ? getPlacementPrintCm(p, geom) : null;
-                    const isSelected = p.id === activePlacement?.id;
-                    return (
-                      <div
-                        key={p.id}
-                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
-                          isSelected
-                            ? 'bg-amber-50/70 border-[#D9A441] text-[#0A1832]'
-                            : 'bg-white border-slate-200 text-slate-600'
-                        }`}
+                )}
+              </div>
+              <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+                {placements.map((p, idx) => {
+                  const geom = inspection!.pages[p.pageIndex];
+                  const cm = geom ? getPlacementPrintCm(p, geom) : null;
+                  const isSelected = p.id === activePlacement?.id;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
+                        isSelected
+                          ? 'bg-amber-50/70 border-[#D9A441] text-[#0A1832]'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPlacementId(p.id);
+                          goToPage(p.pageIndex);
+                        }}
+                        className="flex-1 text-left font-semibold truncate cursor-pointer"
                       >
+                        #{idx + 1} &middot; Page {p.pageIndex + 1}
+                        {cm ? ` (${cm.widthCm} cm)` : ''}
+                      </button>
+                      {placements.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setSelectedPlacementId(p.id);
-                            scrollToPage(p.pageIndex);
-                          }}
-                          className="flex-1 text-left font-semibold truncate cursor-pointer"
+                          onClick={() => handleRemovePlacement(p.id)}
+                          aria-label={`Remove QR placement ${idx + 1}`}
+                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
                         >
-                          #{idx + 1} · Page {p.pageIndex + 1}
-                          {cm ? ` (${cm.widthCm} cm)` : ''}
+                          <X className="w-3.5 h-3.5" />
                         </button>
-                        {placements.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemovePlacement(p.id)}
-                            aria-label={`Remove QR placement ${idx + 1}`}
-                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
-          )}
+          </div>
 
           {error && (
             <div className="flex items-start gap-2 bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-700">
@@ -931,146 +1164,125 @@ export function DocumentQrEditor() {
             </div>
           )}
 
-          {!savedPdfReady ? (
-            <button
-              type="button"
-              disabled={generating || placements.length === 0 || Boolean(deletedMessage)}
-              onClick={handleGenerateAndSave}
-              className={`w-full py-3.5 px-5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition ${
-                !generating && placements.length > 0 && !deletedMessage
-                  ? 'bg-[#0A1832] hover:bg-[#13294B] text-white cursor-pointer shadow-sm'
-                  : 'bg-slate-400 text-white cursor-not-allowed'
-              }`}
-            >
-              {generating ? (
-                <>
-                  <Loader2 className="w-4 h-4 text-[#D9A441] animate-spin" />
-                  <span>Generating &amp; Saving PDF...</span>
-                </>
-              ) : (
-                <>
-                  <QrCode className="w-4 h-4 text-[#D9A441]" />
-                  <span>Generate &amp; Save PDF</span>
-                </>
-              )}
-            </button>
-          ) : (
-            <div className="space-y-3 border-t border-slate-100 pt-4">
-              <div className="flex items-center gap-2 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>QR embedded &amp; verified! Ready to download.</span>
-              </div>
+          <button
+            type="button"
+            disabled={generating || placements.length === 0 || Boolean(deletedMessage)}
+            onClick={handleGenerateAndSave}
+            className={`w-full py-3.5 px-5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition ${
+              !generating && placements.length > 0 && !deletedMessage
+                ? 'bg-[#0A1832] hover:bg-[#13294B] text-white cursor-pointer shadow-sm'
+                : 'bg-slate-400 text-white cursor-not-allowed'
+            }`}
+          >
+            {generating ? (
+              <>
+                <Loader2 className="w-4 h-4 text-[#D9A441] animate-spin" />
+                <span>Preparing PDF with QR...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4 text-[#D9A441]" />
+                <span>Download PDF with QR</span>
+              </>
+            )}
+          </button>
 
+          {savedPdfReady && (
+            <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Downloaded!</span>
+              </span>
               {finalPdfUrl && !deletedMessage && (
                 <button
                   type="button"
                   onClick={() => triggerBlobDownload(finalPdfUrl, finalPdfFilename)}
-                  className="w-full py-3 px-4 rounded-xl bg-[#0A1832] hover:bg-[#13294B] text-white text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs"
+                  className="underline hover:text-emerald-900 cursor-pointer inline-flex items-center gap-1"
                 >
-                  <Download className="w-4 h-4 text-[#D9A441]" />
-                  <span>Download Final PDF</span>
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Save again</span>
                 </button>
-              )}
-
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={originalRecord!.shortUrl}
-                  aria-label="Original uploaded file short link"
-                  className="flex-1 bg-transparent text-xs font-mono text-[#0A1832] focus:outline-none truncate px-1"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleCopy(originalRecord!.shortUrl, 'link')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#0A1832] text-xs font-semibold text-[#0A1832] cursor-pointer shrink-0"
-                >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedLink ? 'Copied' : 'Copy'}
-                </button>
-                <a
-                  href={originalRecord!.shortUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Open original uploaded file short link"
-                  className="p-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#0A1832] text-slate-600 hover:text-[#0A1832] shrink-0"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-
-              <div className="text-[11px] text-slate-500">
-                QR inside this PDF opens your original uploaded file at{' '}
-                <strong className="text-[#0A1832]">{originalRecord!.shortUrl}</strong> (without any QR
-                code inside it).
-              </div>
-
-              {deletedMessage ? (
-                <div className="space-y-2">
-                  <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3">
-                    {deletedMessage}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetEditorSession();
-                      setSelectedFile(null);
-                      setSelectedKind(null);
-                    }}
-                    className="w-full py-2 px-3 rounded-xl border border-slate-200 hover:border-[#0A1832] text-xs font-bold text-slate-600 hover:text-[#0A1832] flex items-center justify-center gap-1.5 transition cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Upload Another Document</span>
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-slate-600">
-                        Uploaded File Delete Token:
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(originalRecord!.deleteToken, 'token')}
-                        className="text-[11px] font-semibold text-[#0A1832] hover:text-[#D9A441] inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedToken ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                        {copiedToken ? 'Token Copied' : 'Copy Token'}
-                      </button>
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-500 truncate bg-white px-2 py-1 rounded border border-slate-200">
-                      {originalRecord!.deleteToken}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={deletingOriginal}
-                      onClick={handleDeleteOriginal}
-                      className="w-full py-1.5 px-3 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      {deletingOriginal ? 'Deleting...' : 'Delete Uploaded File from Server'}
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (finalPdfUrl) URL.revokeObjectURL(finalPdfUrl);
-                      setFinalPdfUrl(null);
-                      setSavedPdfReady(false);
-                      setGeneratedQrDataUrl(null);
-                      setDeletedMessage(null);
-                    }}
-                    className="w-full py-2 px-3 rounded-xl border border-slate-200 hover:border-[#0A1832] text-xs font-bold text-slate-600 hover:text-[#0A1832] flex items-center justify-center gap-1.5 transition cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Adjust Placement &amp; Generate New Version</span>
-                  </button>
-                </>
               )}
             </div>
           )}
+
+          {/* Short link & self-delete section */}
+          <div className="space-y-3 border-t border-slate-100 pt-4">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={originalRecord!.shortUrl}
+                aria-label="Original uploaded file short link"
+                className="flex-1 bg-transparent text-xs font-mono text-[#0A1832] focus:outline-none truncate px-1"
+              />
+              <button
+                type="button"
+                onClick={() => handleCopy(originalRecord!.shortUrl, 'link')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#0A1832] text-xs font-semibold text-[#0A1832] cursor-pointer shrink-0"
+              >
+                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedLink ? 'Copied' : 'Copy'}
+              </button>
+              <a
+                href={originalRecord!.shortUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Open original uploaded file short link"
+                className="p-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#0A1832] text-slate-600 hover:text-[#0A1832] shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+
+            {deletedMessage ? (
+              <div className="space-y-2">
+                <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3">
+                  {deletedMessage}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetEditorSession();
+                    setSelectedFile(null);
+                    setSelectedKind(null);
+                  }}
+                  className="w-full py-2 px-3 rounded-xl border border-slate-200 hover:border-[#0A1832] text-xs font-bold text-slate-600 hover:text-[#0A1832] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Another Document</span>
+                </button>
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Uploaded File Delete Token:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(originalRecord!.deleteToken, 'token')}
+                    className="text-[11px] font-semibold text-[#0A1832] hover:text-[#D9A441] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedToken ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedToken ? 'Token Copied' : 'Copy Token'}
+                  </button>
+                </div>
+                <div className="text-[11px] font-mono text-slate-500 truncate bg-white px-2 py-1 rounded border border-slate-200">
+                  {originalRecord!.deleteToken}
+                </div>
+                <button
+                  type="button"
+                  disabled={deletingOriginal}
+                  onClick={handleDeleteOriginal}
+                  className="w-full py-1.5 px-3 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {deletingOriginal ? 'Deleting...' : 'Delete Uploaded File from Server'}
+                </button>
+              </div>
+            )}
+          </div>
         </aside>
       </div>
     </section>

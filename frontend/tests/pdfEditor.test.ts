@@ -8,9 +8,13 @@ import {
   computeClampedCanvasBackingScale,
   copyPlacementToPage,
   createDefaultPage1Placement,
+  createPlacementFromPrefs,
   embedQrIntoPdf,
+  getMinQrPrintPt,
   getPlacementPrintCm,
+  getQrWidthPctBounds,
   inspectPdfForEditing,
+  isRgbaRegionDark,
   MAX_CANVAS_AREA_PX,
   MAX_CANVAS_SIDE_PX,
   placementToPdfDrawOptions,
@@ -430,5 +434,297 @@ describe('PDF Editor Geometry, Coordinates, Security & Deduplication', () => {
     expect(await countImages(originalPdfBytes)).toBe(0);
     expect(await countImages(v1Bytes)).toBe(1);
     expect(await countImages(v2Bytes)).toBe(1);
+  });
+});
+
+describe('placementToPdfDrawOptions – all four /Rotate angles', () => {
+  const A4_W = 595.28;
+  const A4_H = 841.89;
+
+  for (const rotation of [0, 90, 180, 270] as const) {
+    it(`Rotate ${rotation} – maps all four corners accurately to pdf.js viewport inside page bounds`, async () => {
+      const doc = await PDFDocument.create();
+      const page = doc.addPage([A4_W, A4_H]);
+      page.node.set(PDFName.of('Rotate'), PDFNumber.of(rotation));
+      const pdfBytes = new Uint8Array(await doc.save());
+
+      const inspection = await inspectPdfForEditing(pdfBytes);
+      const pageGeom = inspection.pages[0];
+      expect(pageGeom.rotation).toBe(rotation);
+
+      // Test both top-left corner and bottom-right corner placements
+      const testPrefs = [
+        { xFrac: 0.04, yFrac: 0.05, wFrac: 0.16 },
+        { xFrac: 0.78, yFrac: 0.75, wFrac: 0.18 },
+      ];
+
+      const pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+      const jsPage = await pdfJsDoc.getPage(1);
+      const viewport = jsPage.getViewport({ scale: 1 });
+
+      for (const prefs of testPrefs) {
+        const placement = createPlacementFromPrefs(pageGeom, prefs, `rot-${rotation}`);
+        const drawOpts = placementToPdfDrawOptions(placement, pageGeom);
+
+        expect(drawOpts.rotateDegrees).toBe(rotation);
+        expect(drawOpts.width).toBeGreaterThan(0);
+        expect(drawOpts.height).toBeGreaterThan(0);
+
+        const tlPdf = transformDrawnImageCorner(drawOpts, 0, 1);
+        const trPdf = transformDrawnImageCorner(drawOpts, 1, 1);
+        const blPdf = transformDrawnImageCorner(drawOpts, 0, 0);
+        const brPdf = transformDrawnImageCorner(drawOpts, 1, 0);
+
+        // Every transformed corner must lie strictly inside raw CropBox
+        for (const [px, py] of [tlPdf, trPdf, blPdf, brPdf]) {
+          expect(px).toBeGreaterThanOrEqual(pageGeom.cropX - 0.5);
+          expect(px).toBeLessThanOrEqual(pageGeom.cropX + pageGeom.cropWidth + 0.5);
+          expect(py).toBeGreaterThanOrEqual(pageGeom.cropY - 0.5);
+          expect(py).toBeLessThanOrEqual(pageGeom.cropY + pageGeom.cropHeight + 0.5);
+        }
+
+        // Verify exact correspondence with pdf.js viewport coordinates
+        const tlView = viewport.convertToViewportPoint(tlPdf[0], tlPdf[1]);
+        const trView = viewport.convertToViewportPoint(trPdf[0], trPdf[1]);
+        const blView = viewport.convertToViewportPoint(blPdf[0], blPdf[1]);
+        const brView = viewport.convertToViewportPoint(brPdf[0], brPdf[1]);
+
+        expect(tlView[0]).toBeCloseTo(placement.x * viewport.width, 1);
+        expect(tlView[1]).toBeCloseTo(placement.y * viewport.height, 1);
+        expect(trView[0]).toBeCloseTo((placement.x + placement.w) * viewport.width, 1);
+        expect(trView[1]).toBeCloseTo(placement.y * viewport.height, 1);
+        expect(blView[0]).toBeCloseTo(placement.x * viewport.width, 1);
+        expect(blView[1]).toBeCloseTo((placement.y + placement.h) * viewport.height, 1);
+        expect(brView[0]).toBeCloseTo((placement.x + placement.w) * viewport.width, 1);
+        expect(brView[1]).toBeCloseTo((placement.y + placement.h) * viewport.height, 1);
+      }
+
+      jsPage.cleanup();
+      await pdfJsDoc.loadingTask.destroy();
+    });
+  }
+
+  it('CropBox offset – maps QR accurately inside CropBox and intersects CropBox with MediaBox', async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([595, 842]);
+    // CropBox [50, 100, 545, 742] means x=50, y=100, width=495, height=642
+    page.setCropBox(50, 100, 495, 642);
+    const pdfBytes = new Uint8Array(await doc.save());
+
+    const inspection = await inspectPdfForEditing(pdfBytes);
+    const pageGeom = inspection.pages[0];
+
+    const placement = createPlacementFromPrefs(
+      pageGeom,
+      { xFrac: 0, yFrac: 0, wFrac: 0.18 },
+      'cropbox'
+    );
+    const drawOpts = placementToPdfDrawOptions(placement, pageGeom);
+
+    expect(drawOpts.width).toBeGreaterThan(0);
+    expect(drawOpts.height).toBeGreaterThan(0);
+    expect(drawOpts.x).toBeGreaterThanOrEqual(pageGeom.cropX - 0.5);
+    expect(drawOpts.y).toBeGreaterThanOrEqual(pageGeom.cropY - 0.5);
+    expect(drawOpts.y + drawOpts.height).toBeLessThanOrEqual(pageGeom.cropY + pageGeom.cropHeight + 0.5);
+    expect(drawOpts.x + drawOpts.width).toBeLessThanOrEqual(pageGeom.cropX + pageGeom.cropWidth + 0.5);
+
+    const pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+    const jsPage = await pdfJsDoc.getPage(1);
+    const viewport = jsPage.getViewport({ scale: 1 });
+    const tlView = viewport.convertToViewportPoint(drawOpts.x, drawOpts.y + drawOpts.height);
+    expect(tlView[0]).toBeCloseTo(placement.x * viewport.width, 1);
+    expect(tlView[1]).toBeCloseTo(placement.y * viewport.height, 1);
+
+    jsPage.cleanup();
+    await pdfJsDoc.loadingTask.destroy();
+  });
+});
+
+describe('Arabic/Scanned, Cropped, Multi-Page, Large PDFs & Dark Content Detection', () => {
+  function makeSyntheticScanPng(width: number, height: number, fillShade = 245): Uint8Array {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        // Dark header band at top 15% + light paper below (simulating scanned Arabic form)
+        const v = y < height * 0.15 ? 25 : fillShade;
+        rgba[i] = v;
+        rgba[i + 1] = v;
+        rgba[i + 2] = v;
+        rgba[i + 3] = 255;
+      }
+    }
+    return encodeRgbaToPng(width, height, rgba);
+  }
+
+  it('places QR accurately on rotated scanned PDFs (90° & 270°) without re-rendering scan image', async () => {
+    const scanPng = makeSyntheticScanPng(600, 800);
+    const qr = makeSampleQrPng('https://captain-kashaf-center.worker-hub.workers.dev/f/ScanAr99');
+
+    for (const rot of [90, 270] as const) {
+      const doc = await PDFDocument.create();
+      const page = doc.addPage([600, 800]);
+      const embeddedScan = await doc.embedPng(scanPng);
+      page.drawImage(embeddedScan, { x: 0, y: 0, width: 600, height: 800 });
+      page.setRotation(degrees(rot));
+
+      const rawBytes = new Uint8Array(await doc.save());
+      const inspection = await inspectPdfForEditing(rawBytes);
+      const geom = inspection.pages[0];
+      expect(geom.rotation).toBe(rot);
+      expect(geom.displayedWidthPt).toBe(800);
+      expect(geom.displayedHeightPt).toBe(600);
+
+      // Left-corner placement saved from prefs
+      const placement = createPlacementFromPrefs(
+        geom,
+        { xFrac: 0.05, yFrac: 0.72, wFrac: 0.18 },
+        `scan-${rot}`
+      );
+      const outBytes = await embedQrIntoPdf({
+        pdfBytes: rawBytes,
+        qrPngBytes: qr.pngBytes,
+        placements: [placement],
+      });
+
+      // Verify original scan image + 1 QR image (2 images total, pages NOT re-rendered)
+      const reloaded = await PDFDocument.load(outBytes);
+      let imageCount = 0;
+      for (const [, obj] of reloaded.context.enumerateIndirectObjects()) {
+        if (obj instanceof PDFStream && obj.dict.lookup(PDFName.of('Subtype')) === PDFName.of('Image')) {
+          imageCount++;
+        }
+      }
+      expect(imageCount).toBe(2);
+
+      // Verify QR lands at exact preview position in pdf.js viewport
+      const drawOpts = placementToPdfDrawOptions(placement, geom);
+      const pdfJsDoc = await pdfjsLib.getDocument({ data: outBytes.slice() }).promise;
+      const jsPage = await pdfJsDoc.getPage(1);
+      const viewport = jsPage.getViewport({ scale: 1 });
+      const tlPdf = transformDrawnImageCorner(drawOpts, 0, 1);
+      const brPdf = transformDrawnImageCorner(drawOpts, 1, 0);
+      const tlView = viewport.convertToViewportPoint(tlPdf[0], tlPdf[1]);
+      const brView = viewport.convertToViewportPoint(brPdf[0], brPdf[1]);
+
+      expect(tlView[0]).toBeCloseTo(placement.x * viewport.width, 1);
+      expect(tlView[1]).toBeCloseTo(placement.y * viewport.height, 1);
+      expect(brView[0]).toBeCloseTo((placement.x + placement.w) * viewport.width, 1);
+      expect(brView[1]).toBeCloseTo((placement.y + placement.h) * viewport.height, 1);
+
+      jsPage.cleanup();
+      await pdfJsDoc.loadingTask.destroy();
+    }
+  });
+
+  it('places QR on any chosen page of a multi-page PDF and restores saved corner/size across PDFs', async () => {
+    const qr = makeSampleQrPng('https://captain-kashaf-center.worker-hub.workers.dev/f/Multi5Pg');
+    const doc = await PDFDocument.create();
+    // Mix of portrait, rotated landscape, cropped, and letter pages
+    doc.addPage([595.28, 841.89]);
+    const p2 = doc.addPage([595.28, 841.89]);
+    p2.setRotation(degrees(90));
+    const p3 = doc.addPage([612, 792]);
+    p3.setCropBox(40, 60, 520, 660);
+    p3.setRotation(degrees(180));
+    doc.addPage([595.28, 841.89]);
+    doc.addPage([595.28, 841.89]);
+
+    const pdfBytes = new Uint8Array(await doc.save());
+    const inspection = await inspectPdfForEditing(pdfBytes);
+    expect(inspection.pageCount).toBe(5);
+
+    // Saved position from previous PDF: bottom-left corner, 20% width
+    const savedPrefs = { xFrac: 0.04, yFrac: 0.74, wFrac: 0.2 };
+    const page3Placement = createPlacementFromPrefs(inspection.pages[2], savedPrefs, 'p3-qr');
+    expect(page3Placement.pageIndex).toBe(2);
+
+    const outBytes = await embedQrIntoPdf({
+      pdfBytes,
+      qrPngBytes: qr.pngBytes,
+      placements: [page3Placement],
+    });
+
+    const reloaded = await PDFDocument.load(outBytes);
+    expect(reloaded.getPageCount()).toBe(5);
+
+    const pdfJsDoc = await pdfjsLib.getDocument({ data: outBytes.slice() }).promise;
+    const jsPage3 = await pdfJsDoc.getPage(3);
+    const viewport = jsPage3.getViewport({ scale: 1 });
+    const drawOpts = placementToPdfDrawOptions(page3Placement, inspection.pages[2]);
+    const tlPdf = transformDrawnImageCorner(drawOpts, 0, 1);
+    const tlView = viewport.convertToViewportPoint(tlPdf[0], tlPdf[1]);
+
+    expect(tlView[0]).toBeCloseTo(page3Placement.x * viewport.width, 1);
+    expect(tlView[1]).toBeCloseTo(page3Placement.y * viewport.height, 1);
+
+    jsPage3.cleanup();
+    await pdfJsDoc.loadingTask.destroy();
+  });
+
+  it('enforces safe minimum size on high-DPI large scanned pages and keeps large PDF payload intact', async () => {
+    const largeScanPng = makeSyntheticScanPng(1200, 1600, 250);
+    const qr = makeSampleQrPng('https://captain-kashaf-center.worker-hub.workers.dev/f/LargeScan');
+
+    const doc = await PDFDocument.create();
+    // High-DPI scanned page (2480 x 3508 pt) + 20 extra pages
+    const bigPage = doc.addPage([2480, 3508]);
+    const scanImg = await doc.embedPng(largeScanPng);
+    bigPage.drawImage(scanImg, { x: 0, y: 0, width: 2480, height: 3508 });
+    for (let i = 0; i < 20; i++) {
+      doc.addPage([595.28, 841.89]);
+    }
+
+    const pdfBytes = new Uint8Array(await doc.save());
+    const inspection = await inspectPdfForEditing(pdfBytes);
+    const geom0 = inspection.pages[0];
+
+    // On 2480pt wide scan, min QR size stays >= 8% of page width so it prints scannably on A4
+    const minPt = getMinQrPrintPt(geom0);
+    expect(minPt / geom0.displayedWidthPt).toBeGreaterThanOrEqual(0.079);
+    const bounds = getQrWidthPctBounds(geom0);
+    expect(bounds.minPct).toBeGreaterThanOrEqual(8);
+    expect(bounds.maxPct).toBeGreaterThan(bounds.minPct);
+
+    const tinyAttempt = clampSquarePlacement({ x: 0.95, y: 0.95, w: 0.01, h: 0.01 }, geom0);
+    expect(tinyAttempt.w).toBeGreaterThanOrEqual(0.079);
+    expect(tinyAttempt.x + tinyAttempt.w).toBeLessThanOrEqual(1.0001);
+
+    const outBytes = await embedQrIntoPdf({
+      pdfBytes,
+      qrPngBytes: qr.pngBytes,
+      placements: [{ id: 'big', pageIndex: 0, ...tinyAttempt }],
+    });
+    expect(outBytes.byteLength).toBeGreaterThan(pdfBytes.byteLength);
+  });
+
+  it('detects dark content under QR while allowing light paper margins and sparse text', () => {
+    const w = 100;
+    const h = 100;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        // Top 30px: dark navy banner (#0A1832); middle: sparse text stripes; bottom: clean white margin
+        if (y < 30) {
+          rgba[i] = 10;
+          rgba[i + 1] = 24;
+          rgba[i + 2] = 50;
+        } else if (y >= 40 && y < 60 && y % 5 === 0) {
+          rgba[i] = 20;
+          rgba[i + 1] = 20;
+          rgba[i + 2] = 20;
+        } else {
+          rgba[i] = 255;
+          rgba[i + 1] = 255;
+          rgba[i + 2] = 255;
+        }
+        rgba[i + 3] = 255;
+      }
+    }
+
+    expect(isRgbaRegionDark(rgba, w, h, { x: 0.1, y: 0.05, w: 0.2, h: 0.2 })).toBe(true);
+    expect(isRgbaRegionDark(rgba, w, h, { x: 0.1, y: 0.4, w: 0.2, h: 0.2 })).toBe(false);
+    expect(isRgbaRegionDark(rgba, w, h, { x: 0.7, y: 0.7, w: 0.2, h: 0.2 })).toBe(false);
   });
 });

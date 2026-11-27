@@ -12,7 +12,7 @@ import {
   type PdfInspectionResult,
   type PdfPlacement,
 } from './pdfEditor';
-import { generateVerifiedQr } from './qrEngine';
+import { generateVerifiedQr, type QrErrorCorrection } from './qrEngine';
 
 export function buildConvertedPdfName(originalName: string): string {
   const clean = originalName.replace(/\.(pdf|docx?|PDF|DOCX?)$/, '') || 'document';
@@ -130,9 +130,9 @@ export interface GenerateDocumentQrDeps {
   buildQr: (params: {
     shortUrl: string;
     sizePx: 1000;
-    errorCorrection: 'M';
-    fgColor: '#0A1832';
-    bgColor: '#FFFFFF';
+    errorCorrection: QrErrorCorrection;
+    fgColor: string;
+    bgColor: string;
     safeMargin: true;
   }) => { pngDataUrl: string; verified: boolean };
   embedQr: typeof embedQrIntoPdf;
@@ -153,15 +153,21 @@ export interface GeneratedDocumentPdf {
 /**
  * Generates a verified QR encoding the ORIGINAL uploaded file's short link (`originalRecord.shortUrl`)
  * and stamps it into a local copy of the PDF without performing any upload or short-ID reservation.
+ * Always produces a crisp PNG with a safe quiet margin for pdf-lib embedding.
  */
 export async function generateDocumentWithOriginalQr(params: {
   workingPdfBytes: Uint8Array;
   originalRecord: CreatedQrRecord;
   originalFilename: string;
   placements: PdfPlacement[];
+  qrStyle?: {
+    errorCorrection?: QrErrorCorrection;
+    fgColor?: string;
+    bgColor?: string;
+  };
   deps?: Partial<GenerateDocumentQrDeps>;
 }): Promise<GeneratedDocumentPdf> {
-  const { workingPdfBytes, originalRecord, originalFilename, placements, deps } = params;
+  const { workingPdfBytes, originalRecord, originalFilename, placements, qrStyle, deps } = params;
   const resolvedDeps: GenerateDocumentQrDeps = {
     ...DEFAULT_GENERATE_DEPS,
     ...deps,
@@ -170,9 +176,9 @@ export async function generateDocumentWithOriginalQr(params: {
   const verifiedQr = resolvedDeps.buildQr({
     shortUrl: originalRecord.shortUrl,
     sizePx: 1000,
-    errorCorrection: 'M',
-    fgColor: '#0A1832',
-    bgColor: '#FFFFFF',
+    errorCorrection: qrStyle?.errorCorrection ?? 'M',
+    fgColor: qrStyle?.fgColor ?? '#0A1832',
+    bgColor: qrStyle?.bgColor ?? '#FFFFFF',
     safeMargin: true,
   });
 

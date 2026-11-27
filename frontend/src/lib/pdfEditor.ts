@@ -173,7 +173,22 @@ export async function inspectPdfForEditing(pdfBytes: Uint8Array): Promise<PdfIns
   }
 
   const pages: PdfPageGeometry[] = rawPages.map((page, pageIndex) => {
-    const cropBox = page.getCropBox();
+    const mediaBox = page.getMediaBox();
+    const rawCropBox = page.getCropBox();
+    const interLeft = Math.max(mediaBox.x, rawCropBox.x);
+    const interBottom = Math.max(mediaBox.y, rawCropBox.y);
+    const interRight = Math.min(mediaBox.x + mediaBox.width, rawCropBox.x + rawCropBox.width);
+    const interTop = Math.min(mediaBox.y + mediaBox.height, rawCropBox.y + rawCropBox.height);
+    const cropBox =
+      interRight > interLeft && interTop > interBottom
+        ? {
+            x: interLeft,
+            y: interBottom,
+            width: interRight - interLeft,
+            height: interTop - interBottom,
+          }
+        : rawCropBox;
+
     const rotation = normalizePdfRotation(page.getRotation().angle);
     const userUnit = readPageUserUnit(page.node);
     const dispUserW = rotation === 90 || rotation === 270 ? cropBox.height : cropBox.width;
@@ -203,7 +218,10 @@ export async function inspectPdfForEditing(pdfBytes: Uint8Array): Promise<PdfIns
 
 export function getMinQrPrintPt(pageGeom: PdfPageGeometry): number {
   const minPageSide = Math.min(pageGeom.displayedWidthPt, pageGeom.displayedHeightPt);
-  return Math.min(MIN_QR_PRINT_CM * PT_PER_CM, minPageSide * 0.85);
+  // Enforce at least 2.5 cm in PDF points, and at least 8% of the page's short side
+  // so high-DPI scanned pages (which often use pixel dimensions as points) stay scannable.
+  const floorPt = Math.max(MIN_QR_PRINT_CM * PT_PER_CM, minPageSide * 0.08);
+  return Math.min(floorPt, minPageSide * 0.85);
 }
 
 export function getMaxQrPrintPt(pageGeom: PdfPageGeometry): number {
@@ -254,6 +272,38 @@ export function createDefaultPage1Placement(
       y: Math.max(0, 1 - h - my),
       w,
       h,
+    },
+    pageGeom
+  );
+
+  return {
+    id,
+    pageIndex: pageGeom.pageIndex,
+    ...clamped,
+  };
+}
+
+export function getQrWidthPctBounds(pageGeom: PdfPageGeometry): { minPct: number; maxPct: number } {
+  const minPt = getMinQrPrintPt(pageGeom);
+  const maxPt = getMaxQrPrintPt(pageGeom);
+  const minPct = Math.max(5, Math.min(60, Math.ceil((minPt / Math.max(1, pageGeom.displayedWidthPt)) * 100)));
+  const maxPct = Math.max(minPct, Math.min(60, Math.floor((maxPt / Math.max(1, pageGeom.displayedWidthPt)) * 100)));
+  return { minPct, maxPct };
+}
+
+export function createPlacementFromPrefs(
+  pageGeom: PdfPageGeometry,
+  prefs: { xFrac: number; yFrac: number; wFrac: number },
+  id = 'qr-page-1'
+): PdfPlacement {
+  const hCandidate =
+    (prefs.wFrac * pageGeom.displayedWidthPt) / Math.max(1, pageGeom.displayedHeightPt);
+  const clamped = clampSquarePlacement(
+    {
+      x: prefs.xFrac,
+      y: prefs.yFrac,
+      w: prefs.wFrac,
+      h: hCandidate,
     },
     pageGeom
   );
@@ -469,4 +519,81 @@ export async function embedQrIntoPdf(params: {
   }
 
   return new Uint8Array(await pdfDoc.save());
+}
+
+/**
+ * Evaluates whether a normalized [0..1] placement rectangle over an RGBA pixel buffer
+ * contains predominantly dark content (low luminance or heavy dark coverage).
+ */
+export function isRgbaRegionDark(
+  data: Uint8ClampedArray,
+  imgWidth: number,
+  imgHeight: number,
+  placement: Pick<PdfPlacement, 'x' | 'y' | 'w' | 'h'>
+): boolean {
+  if (imgWidth <= 0 || imgHeight <= 0 || data.length < imgWidth * imgHeight * 4) {
+    return false;
+  }
+
+  const rx = Math.max(0, Math.min(imgWidth - 1, Math.floor(placement.x * imgWidth)));
+  const ry = Math.max(0, Math.min(imgHeight - 1, Math.floor(placement.y * imgHeight)));
+  const rw = Math.max(1, Math.min(imgWidth - rx, Math.ceil(placement.w * imgWidth)));
+  const rh = Math.max(1, Math.min(imgHeight - ry, Math.ceil(placement.h * imgHeight)));
+
+  const stepX = Math.max(1, Math.floor(rw / 24));
+  const stepY = Math.max(1, Math.floor(rh / 24));
+
+  let totalLuminance = 0;
+  let darkPixels = 0;
+  let count = 0;
+
+  for (let py = ry; py < ry + rh; py += stepY) {
+    for (let px = rx; px < rx + rw; px += stepX) {
+      const i = (py * imgWidth + px) * 4;
+      const alpha = data[i + 3] / 255;
+      // Composite transparent page pixels over white paper
+      const r = (data[i] * alpha + 255 * (1 - alpha)) / 255;
+      const g = (data[i + 1] * alpha + 255 * (1 - alpha)) / 255;
+      const b = (data[i + 2] * alpha + 255 * (1 - alpha)) / 255;
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      totalLuminance += lum;
+      if (lum < 0.45) darkPixels++;
+      count++;
+    }
+  }
+
+  if (count === 0) return false;
+  const avgLuminance = totalLuminance / count;
+  const darkRatio = darkPixels / count;
+  return avgLuminance < 0.56 || darkRatio > 0.45;
+}
+
+/**
+ * Samples pixels from a rendered PDF page canvas under the QR placement rectangle.
+ * Returns true if the region contains dark content so the UI can warn the user.
+ */
+export function checkQrRegionDark(
+  canvas: HTMLCanvasElement,
+  placement: Pick<PdfPlacement, 'x' | 'y' | 'w' | 'h'>
+): boolean {
+  try {
+    if (canvas.width <= 0 || canvas.height <= 0) return false;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+
+    const rx = Math.max(0, Math.min(canvas.width - 1, Math.floor(placement.x * canvas.width)));
+    const ry = Math.max(0, Math.min(canvas.height - 1, Math.floor(placement.y * canvas.height)));
+    const rw = Math.max(1, Math.min(canvas.width - rx, Math.ceil(placement.w * canvas.width)));
+    const rh = Math.max(1, Math.min(canvas.height - ry, Math.ceil(placement.h * canvas.height)));
+
+    const imageData = ctx.getImageData(rx, ry, rw, rh);
+    return isRgbaRegionDark(imageData.data, imageData.width, imageData.height, {
+      x: 0,
+      y: 0,
+      w: 1,
+      h: 1,
+    });
+  } catch {
+    return false;
+  }
 }
