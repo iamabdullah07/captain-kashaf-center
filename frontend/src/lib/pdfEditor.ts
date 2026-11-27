@@ -385,6 +385,94 @@ export function copyPlacementToPage(
   );
 }
 
+/** Toggles QR placement ON or OFF for `targetPageIndex`. When turning ON, copies from `sourcePageIndex` (or nearest placed page) in page-relative units. */
+export function toggleQrOnPage(params: {
+  placements: PdfPlacement[];
+  pages: PdfPageGeometry[];
+  targetPageIndex: number;
+  sourcePageIndex?: number;
+  fallbackPrefs?: Parameters<typeof createPlacementFromPrefs>[1];
+  createId?: () => string;
+}): PdfPlacement[] {
+  const {
+    placements,
+    pages,
+    targetPageIndex,
+    sourcePageIndex,
+    fallbackPrefs,
+    createId = () => `qr-${crypto.randomUUID()}`,
+  } = params;
+  const targetPage = pages[targetPageIndex];
+  if (!targetPage) return placements;
+
+  if (placements.some((p) => p.pageIndex === targetPageIndex)) {
+    return placements.filter((p) => p.pageIndex !== targetPageIndex);
+  }
+
+  const source =
+    (sourcePageIndex !== undefined
+      ? placements.find((p) => p.pageIndex === sourcePageIndex)
+      : undefined) ??
+    placements[placements.length - 1] ??
+    null;
+
+  if (source) {
+    const sourcePage = pages[source.pageIndex] ?? targetPage;
+    return [...placements, copyPlacementToPage(source, sourcePage, targetPage, createId())];
+  }
+
+  const created = fallbackPrefs
+    ? createPlacementFromPrefs(targetPage, fallbackPrefs, createId())
+    : createDefaultPage1Placement(targetPage, createId());
+  return [...placements, created];
+}
+
+/** Copies `source` placement onto `targetPageIndex`, replacing any existing placement on that page so QRs never stack. */
+export function copyPlacementOntoTargetPage(params: {
+  placements: PdfPlacement[];
+  pages: PdfPageGeometry[];
+  source: PdfPlacement;
+  targetPageIndex: number;
+  createId?: () => string;
+}): PdfPlacement[] {
+  const {
+    placements,
+    pages,
+    source,
+    targetPageIndex,
+    createId = () => `qr-${crypto.randomUUID()}`,
+  } = params;
+  const sourcePage = pages[source.pageIndex];
+  const targetPage = pages[targetPageIndex];
+  if (!sourcePage || !targetPage) return placements;
+
+  const copied = copyPlacementToPage(source, sourcePage, targetPage, createId());
+  return [...placements.filter((p) => p.pageIndex !== targetPageIndex), copied];
+}
+
+/** Applies `source` placement to all pages in `pages` (1 QR per page, keeping `source` untouched on its page). */
+export function copyPlacementToAllDocumentPages(params: {
+  placements: PdfPlacement[];
+  pages: PdfPageGeometry[];
+  source: PdfPlacement;
+  createId?: () => string;
+}): PdfPlacement[] {
+  const {
+    placements,
+    pages,
+    source,
+    createId = () => `qr-${crypto.randomUUID()}`,
+  } = params;
+  const sourcePage = pages[source.pageIndex];
+  if (!sourcePage) return placements;
+
+  return pages.map((page) => {
+    if (page.pageIndex === source.pageIndex) return source;
+    const existing = placements.find((p) => p.pageIndex === page.pageIndex);
+    return copyPlacementToPage(source, sourcePage, page, existing?.id ?? createId());
+  });
+}
+
 export function getPlacementPrintCm(
   placement: PdfPlacement,
   pageGeom: PdfPageGeometry

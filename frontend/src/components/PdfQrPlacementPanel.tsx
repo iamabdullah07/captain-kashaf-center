@@ -36,12 +36,14 @@ import {
 import {
   checkQrRegionDark,
   clampSquarePlacement,
-  copyPlacementToPage,
+  copyPlacementOntoTargetPage,
+  copyPlacementToAllDocumentPages,
   createDefaultPage1Placement,
   createPlacementFromPrefs,
   getPlacementPrintCm,
   getQrWidthPctBounds,
   PT_PER_CM,
+  toggleQrOnPage,
   type PdfInspectionResult,
   type PdfPlacement,
 } from '../lib/pdfEditor';
@@ -277,28 +279,25 @@ export function PdfQrPlacementPanel({
   }, [activeOnCurrentPage, currentPageGeom, inspection.pages, placements]);
 
   const handleTogglePageQr = () => {
+    const next = toggleQrOnPage({
+      placements,
+      pages: inspection.pages,
+      targetPageIndex: currentPageIndex,
+      sourcePageIndex: lastSourcePageIndexRef.current,
+      fallbackPrefs: loadQrPlacementPrefs(),
+    });
+    setPlacements(next);
     if (hasQrOnCurrentPage) {
-      // Turn OFF: remove QR(s) from this page
-      const remaining = placements.filter((p) => p.pageIndex !== currentPageIndex);
-      setPlacements(remaining);
       setIsDarkRegion(false);
       setLiveCmOverride(null);
-      if (remaining.length > 0 && !remaining.some((p) => p.id === selectedPlacementId)) {
-        setSelectedPlacementId(remaining[0].id);
+      if (next.length > 0 && !next.some((p) => p.id === selectedPlacementId)) {
+        setSelectedPlacementId(next[0].id);
       }
-      return;
+    } else {
+      const added = next.find((p) => p.pageIndex === currentPageIndex);
+      if (added) setSelectedPlacementId(added.id);
+      lastSourcePageIndexRef.current = currentPageIndex;
     }
-
-    // Turn ON: create on current page starting from source page's position & size
-    const srcInfo = getSourcePlacementForCopy();
-    const newId = `qr-${crypto.randomUUID()}`;
-    const created = srcInfo
-      ? copyPlacementToPage(srcInfo.source, srcInfo.sourcePage, currentPageGeom, newId)
-      : createPlacementFromPrefs(currentPageGeom, loadQrPlacementPrefs(), newId);
-
-    setPlacements((prev) => [...prev, created]);
-    setSelectedPlacementId(created.id);
-    lastSourcePageIndexRef.current = currentPageIndex;
   };
 
   const handleCopyToNextPage = () => {
@@ -306,16 +305,15 @@ export function PdfQrPlacementPanel({
     const srcInfo = getSourcePlacementForCopy();
     if (!srcInfo) return;
     const nextIdx = currentPageIndex + 1;
-    const targetPage = inspection.pages[nextIdx];
-    const copied = copyPlacementToPage(
-      srcInfo.source,
-      srcInfo.sourcePage,
-      targetPage,
-      `qr-${crypto.randomUUID()}`
-    );
-
-    setPlacements((prev) => [...prev.filter((p) => p.pageIndex !== nextIdx), copied]);
-    setSelectedPlacementId(copied.id);
+    const next = copyPlacementOntoTargetPage({
+      placements,
+      pages: inspection.pages,
+      source: srcInfo.source,
+      targetPageIndex: nextIdx,
+    });
+    setPlacements(next);
+    const onNext = next.find((p) => p.pageIndex === nextIdx);
+    if (onNext) setSelectedPlacementId(onNext.id);
     goToPage(nextIdx);
   };
 
@@ -325,16 +323,15 @@ export function PdfQrPlacementPanel({
     const targetIdx = pageNum - 1;
     const srcInfo = getSourcePlacementForCopy();
     if (!srcInfo) return;
-    const targetPage = inspection.pages[targetIdx];
-    const copied = copyPlacementToPage(
-      srcInfo.source,
-      srcInfo.sourcePage,
-      targetPage,
-      `qr-${crypto.randomUUID()}`
-    );
-
-    setPlacements((prev) => [...prev.filter((p) => p.pageIndex !== targetIdx), copied]);
-    setSelectedPlacementId(copied.id);
+    const next = copyPlacementOntoTargetPage({
+      placements,
+      pages: inspection.pages,
+      source: srcInfo.source,
+      targetPageIndex: targetIdx,
+    });
+    setPlacements(next);
+    const onTarget = next.find((p) => p.pageIndex === targetIdx);
+    if (onTarget) setSelectedPlacementId(onTarget.id);
     goToPage(targetIdx);
   };
 
@@ -342,24 +339,11 @@ export function PdfQrPlacementPanel({
     if (inspection.pageCount <= 1) return;
     const srcInfo = getSourcePlacementForCopy();
     if (!srcInfo) return;
-
-    const nextPlacements: PdfPlacement[] = [];
-    for (const page of inspection.pages) {
-      if (page.pageIndex === srcInfo.source.pageIndex) {
-        nextPlacements.push(srcInfo.source);
-      } else {
-        const existingOnPage = placements.find((p) => p.pageIndex === page.pageIndex);
-        nextPlacements.push(
-          copyPlacementToPage(
-            srcInfo.source,
-            srcInfo.sourcePage,
-            page,
-            existingOnPage?.id ?? `qr-${crypto.randomUUID()}`
-          )
-        );
-      }
-    }
-
+    const nextPlacements = copyPlacementToAllDocumentPages({
+      placements,
+      pages: inspection.pages,
+      source: srcInfo.source,
+    });
     setPlacements(nextPlacements);
     setCopyAllOfferVisible(false);
     saveQrPlacementPrefs({ usedCopyToAllPages: true });

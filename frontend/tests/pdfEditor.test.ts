@@ -6,6 +6,8 @@ import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   clampSquarePlacement,
   computeClampedCanvasBackingScale,
+  copyPlacementOntoTargetPage,
+  copyPlacementToAllDocumentPages,
   copyPlacementToPage,
   createDefaultPage1Placement,
   createPlacementFromPrefs,
@@ -18,6 +20,7 @@ import {
   MAX_CANVAS_AREA_PX,
   MAX_CANVAS_SIDE_PX,
   placementToPdfDrawOptions,
+  toggleQrOnPage,
   viewportRectToNormalizedPlacement,
   type PdfPlacement,
 } from '../src/lib/pdfEditor';
@@ -726,5 +729,171 @@ describe('Arabic/Scanned, Cropped, Multi-Page, Large PDFs & Dark Content Detecti
     expect(isRgbaRegionDark(rgba, w, h, { x: 0.1, y: 0.05, w: 0.2, h: 0.2 })).toBe(true);
     expect(isRgbaRegionDark(rgba, w, h, { x: 0.1, y: 0.4, w: 0.2, h: 0.2 })).toBe(false);
     expect(isRgbaRegionDark(rgba, w, h, { x: 0.7, y: 0.7, w: 0.2, h: 0.2 })).toBe(false);
+  });
+});
+
+describe('Multi-Page Toggles, Copy Actions, Saved Placement Reuse & Small-Page Clamping', () => {
+  it('defaults to top-right placement on page 1 and reuses saved placement across next document', async () => {
+    const doc1 = await PDFDocument.create();
+    doc1.addPage([595.28, 841.89]); // A4 portrait
+    const geom1 = (await inspectPdfForEditing(new Uint8Array(await doc1.save()))).pages[0];
+
+    const def1 = createDefaultPage1Placement(geom1, 'def-1');
+    // Default must be top-right corner
+    expect(def1.x).toBeGreaterThan(0.65);
+    expect(def1.y).toBeLessThan(0.1);
+    expect(def1.x + def1.w).toBeLessThanOrEqual(1);
+
+    // User places QR near bottom-left corner of A4 portrait (595.28 x 841.89)
+    const savedPrefs = {
+      xFrac: 0.05,
+      yFrac: 0.80,
+      wFrac: 0.18,
+      hFrac: (0.18 * 595.28) / 841.89,
+      anchor: 'bottom-left' as const,
+      referenceWidthPt: 595.28,
+    };
+
+    // Next document is Landscape A4 (841.89 x 595.28)
+    const doc2 = await PDFDocument.create();
+    doc2.addPage([841.89, 595.28]);
+    const geom2 = (await inspectPdfForEditing(new Uint8Array(await doc2.save()))).pages[0];
+
+    const restored2 = createPlacementFromPrefs(geom2, savedPrefs, 'doc2-p1');
+    // Same physical width (~0.18 * 595.28 = 107.15 pt) and anchored at bottom-left cleanly inside page
+    expect(restored2.w * geom2.displayedWidthPt).toBeCloseTo(0.18 * 595.28, 1);
+    expect(restored2.x).toBeCloseTo(0.05, 3);
+    expect(restored2.y + restored2.h).toBeCloseTo(savedPrefs.yFrac + savedPrefs.hFrac, 2);
+    expect(restored2.y).toBeGreaterThanOrEqual(0);
+    expect(restored2.y + restored2.h).toBeLessThanOrEqual(1.0001);
+  });
+
+  it('clamps saved placement safely inside a smaller next document page', async () => {
+    // Saved huge placement near bottom-right of A4 (595.28 x 841.89)
+    const savedPrefs = {
+      xFrac: 0.65,
+      yFrac: 0.72,
+      wFrac: 0.30, // ~178.6 pt
+      hFrac: (0.30 * 595.28) / 841.89,
+      anchor: 'bottom-right' as const,
+      referenceWidthPt: 595.28,
+    };
+
+    // Smaller receipt-sized PDF (200 x 260 pt)
+    const smallDoc = await PDFDocument.create();
+    smallDoc.addPage([200, 260]);
+    const smallGeom = (await inspectPdfForEditing(new Uint8Array(await smallDoc.save()))).pages[0];
+
+    const restored = createPlacementFromPrefs(smallGeom, savedPrefs, 'small-p1');
+    expect(restored.x).toBeGreaterThanOrEqual(0);
+    expect(restored.y).toBeGreaterThanOrEqual(0);
+    expect(restored.w).toBeGreaterThan(0);
+    expect(restored.h).toBeGreaterThan(0);
+    expect(restored.x + restored.w).toBeLessThanOrEqual(1.0001);
+    expect(restored.y + restored.h).toBeLessThanOrEqual(1.0001);
+  });
+
+  it('supports per-page toggle, copy to next/all pages, and embeds QR on every active page across mixed rotations', async () => {
+    const qr = makeSampleQrPng('https://captain-kashaf-center.worker-hub.workers.dev/f/Mixed4');
+    const doc = await PDFDocument.create();
+    doc.addPage([595.28, 841.89]); // Page 1: Portrait A4
+    const p2 = doc.addPage([595.28, 841.89]);
+    p2.setRotation(degrees(90)); // Page 2: Landscape via /Rotate 90
+    const p3 = doc.addPage([841.89, 595.28]);
+    p3.setRotation(degrees(180)); // Page 3: Landscape via dims + /Rotate 180
+    const p4 = doc.addPage([595.28, 841.89]);
+    p4.setCropBox(40, 60, 500, 700);
+    p4.setRotation(degrees(270)); // Page 4: Cropped + /Rotate 270
+
+    const pdfBytes = new Uint8Array(await doc.save());
+    const inspection = await inspectPdfForEditing(pdfBytes);
+    const pages = inspection.pages;
+
+    // Start with QR on page 1 at top-left
+    let placements: PdfPlacement[] = [
+      createPlacementFromPrefs(
+        pages[0],
+        { xFrac: 0.05, yFrac: 0.04, wFrac: 0.16, anchor: 'top-left' },
+        'p1'
+      ),
+    ];
+
+    // Toggle ON page 3 starting from page 1
+    placements = toggleQrOnPage({
+      placements,
+      pages,
+      targetPageIndex: 2,
+      sourcePageIndex: 0,
+      createId: () => 'p3',
+    });
+    expect(placements.map((p) => p.pageIndex)).toEqual([0, 2]);
+    // Page 3 QR stays at top-left and inside bounds
+    expect(placements[1].x).toBeCloseTo(0.05, 2);
+    expect(placements[1].y).toBeCloseTo(0.04, 2);
+    expect(placements[1].x + placements[1].w).toBeLessThanOrEqual(1.0001);
+
+    // Toggle OFF page 1 -> only page 3 remains
+    placements = toggleQrOnPage({
+      placements,
+      pages,
+      targetPageIndex: 0,
+    });
+    expect(placements.map((p) => p.pageIndex)).toEqual([2]);
+
+    // Copy from page 3 to page 4 (Copy to next page)
+    placements = copyPlacementOntoTargetPage({
+      placements,
+      pages,
+      source: placements[0],
+      targetPageIndex: 3,
+      createId: () => 'p4',
+    });
+    expect(placements.map((p) => p.pageIndex)).toEqual([2, 3]);
+    expect(placements[1].x + placements[1].w).toBeLessThanOrEqual(1.0001);
+    expect(placements[1].y + placements[1].h).toBeLessThanOrEqual(1.0001);
+
+    // Copy to all pages (should yield exactly 1 QR per page across all 4 pages)
+    placements = copyPlacementToAllDocumentPages({
+      placements,
+      pages,
+      source: placements[0],
+    });
+    expect(placements).toHaveLength(4);
+    expect(placements.map((p) => p.pageIndex)).toEqual([0, 1, 2, 3]);
+    for (const pl of placements) {
+      expect(pl.x).toBeGreaterThanOrEqual(0);
+      expect(pl.y).toBeGreaterThanOrEqual(0);
+      expect(pl.x + pl.w).toBeLessThanOrEqual(1.0001);
+      expect(pl.y + pl.h).toBeLessThanOrEqual(1.0001);
+    }
+
+    // Embed into final PDF and confirm single shared QR image XObject + valid pdf.js positions on all 4 pages
+    const outBytes = await embedQrIntoPdf({
+      pdfBytes,
+      qrPngBytes: qr.pngBytes,
+      placements,
+    });
+    const reloaded = await PDFDocument.load(outBytes);
+    let imageXObjects = 0;
+    for (const [, obj] of reloaded.context.enumerateIndirectObjects()) {
+      if (obj instanceof PDFStream && obj.dict.lookup(PDFName.of('Subtype')) === PDFName.of('Image')) {
+        imageXObjects++;
+      }
+    }
+    expect(imageXObjects).toBe(1);
+
+    const pdfJsDoc = await pdfjsLib.getDocument({ data: outBytes.slice() }).promise;
+    for (let idx = 0; idx < 4; idx++) {
+      const jsPage = await pdfJsDoc.getPage(idx + 1);
+      const viewport = jsPage.getViewport({ scale: 1 });
+      const pl = placements[idx];
+      const drawOpts = placementToPdfDrawOptions(pl, pages[idx]);
+      const tlPdf = transformDrawnImageCorner(drawOpts, 0, 1);
+      const tlView = viewport.convertToViewportPoint(tlPdf[0], tlPdf[1]);
+      expect(tlView[0]).toBeCloseTo(pl.x * viewport.width, 1);
+      expect(tlView[1]).toBeCloseTo(pl.y * viewport.height, 1);
+      jsPage.cleanup();
+    }
+    await pdfJsDoc.loadingTask.destroy();
   });
 });
