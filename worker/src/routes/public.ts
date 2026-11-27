@@ -598,8 +598,9 @@ export function createPublicRoutes() {
         return c.json({ error: 'Conversion upload ticket was already used.' }, 403);
       }
       convertedTicketNonce = checkedTicket.nonce;
-    } else {
+    } else if (category !== 'document' || (turnstileToken ?? '').trim().length > 0) {
       // Verify Turnstile before accepting file bytes into R2
+      // (Edit QR in File document uploads omit Turnstile token and rely on rate limiting)
       const turnstile = await verifyTurnstileToken({
         token: turnstileToken,
         secretKey: c.env.TURNSTILE_SECRET_KEY,
@@ -969,7 +970,7 @@ export function createPublicRoutes() {
       if (!validTicket) {
         return c.json({ error: 'Invalid or expired source upload token.' }, 403);
       }
-    } else {
+    } else if (turnstileToken.trim().length > 0) {
       const turnstile = await verifyTurnstileToken({
         token: turnstileToken,
         secretKey: c.env.TURNSTILE_SECRET_KEY,
