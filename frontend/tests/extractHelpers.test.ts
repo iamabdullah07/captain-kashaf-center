@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ExtractNationalityCell } from '../src/components/AllFilesDataSection';
+import { ExtractNameCell, ExtractNationalityCell } from '../src/components/AllFilesDataSection';
 import {
   applyManualEditNormalization,
   buildExtractDedupSummary,
@@ -379,5 +379,42 @@ describe('Phase 2-4 Frontend Extract Helpers & Validation', () => {
     );
     expect(inHtml).toContain('India');
     expect(inHtml).not.toContain('الهند');
+  });
+
+  it('renders only English name in ExtractNameCell without Arabic script line', () => {
+    const html1 = renderToStaticMarkup(
+      React.createElement(ExtractNameCell, {
+        row: {
+          rowId: 'row-name-1',
+          status: 'done',
+          uploadProgress: 100,
+          name: 'Muhammad Ali Ahmad',
+          originalScriptName: 'محمد علي أحمد',
+          unclearFields: [],
+        } as Parameters<typeof ExtractNameCell>[0]['row'] & { originalScriptName: string },
+        copiedKey: null,
+        onCopy: () => {},
+      })
+    );
+    expect(html1).toContain('Muhammad Ali Ahmad');
+    expect(html1).not.toContain('محمد علي أحمد');
+    expect(html1).toContain('aria-label="Copy name"');
+
+    const html2 = renderToStaticMarkup(
+      React.createElement(ExtractNameCell, {
+        row: {
+          rowId: 'row-name-2',
+          status: 'done',
+          uploadProgress: 100,
+          name: 'KHALID ABDELRAHMAN ALI',
+          originalScriptName: 'خالد عبد الرحمن العلي',
+          unclearFields: [],
+        } as Parameters<typeof ExtractNameCell>[0]['row'] & { originalScriptName: string },
+        copiedKey: null,
+        onCopy: () => {},
+      })
+    );
+    expect(html2).toContain('KHALID ABDELRAHMAN ALI');
+    expect(html2).not.toContain('خالد عبد الرحمن العلي');
   });
 });

@@ -134,6 +134,61 @@ function applyRowsUpdateWithDedup(
 }
 
 /**
+ * Renders the Name cell for the Data Extract table without displaying secondary Arabic script text.
+ */
+export function ExtractNameCell({
+  row,
+  copiedKey,
+  onCopy,
+}: {
+  row: Pick<
+    ExtractTableRow,
+    'rowId' | 'status' | 'uploadProgress' | 'name' | 'unclearFields'
+  >;
+  copiedKey: string | null;
+  onCopy: () => void;
+}) {
+  return (
+    <div className="space-y-0.5">
+      <div className="flex items-center gap-1.5">
+        <span className="font-semibold text-[#0A1832]">
+          {row.status === 'queued'
+            ? 'Queued...'
+            : row.status === 'uploading'
+            ? `Uploading ${row.uploadProgress}%`
+            : row.status === 'extracting'
+            ? 'Processing...'
+            : row.name || '-'}
+        </span>
+        {row.name && (
+          <button
+            type="button"
+            onClick={onCopy}
+            title="Copy name (English)"
+            aria-label="Copy name"
+            className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
+          >
+            {copiedKey === `cell:name:${row.rowId}` ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+          </button>
+        )}
+      </div>
+      {row.status === 'done' && row.unclearFields?.includes('name') && (
+        <div>
+          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+            <AlertTriangle className="w-2.5 h-2.5" />
+            Unclear name — review
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * Renders the Nationality cell for the Data Extract table without displaying secondary Arabic script text.
  */
 export function ExtractNationalityCell({
@@ -1794,49 +1849,13 @@ export function AllFilesDataSection() {
 
                       {/* Col 2: NAME */}
                       <td className="py-3 px-4">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-semibold text-[#0A1832]">
-                              {row.status === 'queued'
-                                ? 'Queued...'
-                                : row.status === 'uploading'
-                                ? `Uploading ${row.uploadProgress}%`
-                                : row.status === 'extracting'
-                                ? 'Processing...'
-                                : row.name || '-'}
-                            </span>
-                            {row.name && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleCopyCellValue(`cell:name:${row.rowId}`, row, 'name')
-                                }
-                                title="Copy name (English)"
-                                aria-label="Copy name"
-                                className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
-                              >
-                                {copiedKey === `cell:name:${row.rowId}` ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            )}
-                          </div>
-                          {row.originalScriptName && (
-                            <div className="text-[11px] text-slate-500" dir="auto">
-                              {row.originalScriptName}
-                            </div>
-                          )}
-                          {row.status === 'done' && row.unclearFields?.includes('name') && (
-                            <div>
-                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                                <AlertTriangle className="w-2.5 h-2.5" />
-                                Unclear name — review
-                              </span>
-                            </div>
-                          )}
-                        </div>
+                        <ExtractNameCell
+                          row={row}
+                          copiedKey={copiedKey}
+                          onCopy={() =>
+                            handleCopyCellValue(`cell:name:${row.rowId}`, row, 'name')
+                          }
+                        />
                       </td>
 
                       {/* Col 3: PASSPORT / IQAMA / NATIONAL ID */}
