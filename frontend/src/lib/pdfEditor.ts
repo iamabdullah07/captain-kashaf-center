@@ -252,6 +252,8 @@ export function clampSquarePlacement(
   return { x, y, w, h };
 }
 
+export type QrPlacementAnchor = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+
 export function createDefaultPage1Placement(
   pageGeom: PdfPageGeometry,
   id = 'qr-page-1'
@@ -266,10 +268,11 @@ export function createDefaultPage1Placement(
   const mx = marginPt / pageGeom.displayedWidthPt;
   const my = marginPt / pageGeom.displayedHeightPt;
 
+  // Default to top-right placement
   const clamped = clampSquarePlacement(
     {
       x: Math.max(0, 1 - w - mx),
-      y: Math.max(0, 1 - h - my),
+      y: Math.max(0, my),
       w,
       h,
     },
@@ -293,17 +296,59 @@ export function getQrWidthPctBounds(pageGeom: PdfPageGeometry): { minPct: number
 
 export function createPlacementFromPrefs(
   pageGeom: PdfPageGeometry,
-  prefs: { xFrac: number; yFrac: number; wFrac: number },
+  prefs: {
+    xFrac: number;
+    yFrac: number;
+    wFrac: number;
+    hFrac?: number;
+    anchor?: QrPlacementAnchor;
+    referenceWidthPt?: number;
+  },
   id = 'qr-page-1'
 ): PdfPlacement {
-  const hCandidate =
-    (prefs.wFrac * pageGeom.displayedWidthPt) / Math.max(1, pageGeom.displayedHeightPt);
+  // Preserve physical look when reference page width is available, clamped inside page bounds & min size
+  const targetSidePt =
+    typeof prefs.referenceWidthPt === 'number' &&
+    Number.isFinite(prefs.referenceWidthPt) &&
+    prefs.referenceWidthPt > 0
+      ? prefs.wFrac * prefs.referenceWidthPt
+      : prefs.wFrac * pageGeom.displayedWidthPt;
+
+  const minPt = getMinQrPrintPt(pageGeom);
+  const maxPt = getMaxQrPrintPt(pageGeom);
+  const clampedSidePt = Math.min(maxPt, Math.max(minPt, targetSidePt));
+  const targetW = clampedSidePt / Math.max(1, pageGeom.displayedWidthPt);
+  const targetH = clampedSidePt / Math.max(1, pageGeom.displayedHeightPt);
+
+  const srcH =
+    typeof prefs.hFrac === 'number' && Number.isFinite(prefs.hFrac) && prefs.hFrac > 0
+      ? prefs.hFrac
+      : targetH;
+
+  let targetX = prefs.xFrac;
+  let targetY = prefs.yFrac;
+
+  if (prefs.anchor === 'top-right') {
+    const rightGap = Math.max(0, 1 - (prefs.xFrac + prefs.wFrac));
+    targetX = 1 - rightGap - targetW;
+    targetY = prefs.yFrac;
+  } else if (prefs.anchor === 'bottom-left') {
+    const bottomGap = Math.max(0, 1 - (prefs.yFrac + srcH));
+    targetX = prefs.xFrac;
+    targetY = 1 - bottomGap - targetH;
+  } else if (prefs.anchor === 'bottom-right') {
+    const rightGap = Math.max(0, 1 - (prefs.xFrac + prefs.wFrac));
+    const bottomGap = Math.max(0, 1 - (prefs.yFrac + srcH));
+    targetX = 1 - rightGap - targetW;
+    targetY = 1 - bottomGap - targetH;
+  }
+
   const clamped = clampSquarePlacement(
     {
-      x: prefs.xFrac,
-      y: prefs.yFrac,
-      w: prefs.wFrac,
-      h: hCandidate,
+      x: targetX,
+      y: targetY,
+      w: targetW,
+      h: targetH,
     },
     pageGeom
   );
@@ -321,22 +366,23 @@ export function copyPlacementToPage(
   targetPage: PdfPageGeometry,
   newId: string
 ): PdfPlacement {
-  const physicalSidePt = source.w * sourcePage.displayedWidthPt;
-  const clamped = clampSquarePlacement(
-    {
-      x: source.x,
-      y: source.y,
-      w: physicalSidePt / targetPage.displayedWidthPt,
-      h: physicalSidePt / targetPage.displayedHeightPt,
-    },
-    targetPage
-  );
+  const cx = source.x + source.w / 2;
+  const cy = source.y + source.h / 2;
+  const anchor: QrPlacementAnchor =
+    cy < 0.5 ? (cx < 0.5 ? 'top-left' : 'top-right') : cx < 0.5 ? 'bottom-left' : 'bottom-right';
 
-  return {
-    id: newId,
-    pageIndex: targetPage.pageIndex,
-    ...clamped,
-  };
+  return createPlacementFromPrefs(
+    targetPage,
+    {
+      xFrac: source.x,
+      yFrac: source.y,
+      wFrac: source.w,
+      hFrac: source.h,
+      anchor,
+      referenceWidthPt: sourcePage.displayedWidthPt,
+    },
+    newId
+  );
 }
 
 export function getPlacementPrintCm(

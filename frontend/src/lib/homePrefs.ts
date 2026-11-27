@@ -138,35 +138,89 @@ export function saveQrGeneratorPrefs(prefs: QrGeneratorPrefs): void {
 
 // ---------------------------------------------------------------------------
 // QR Placement Prefs — position and size of the QR overlay on a document page
+// Never stores PDF content or file names; only page-relative numbers & flags.
 // ---------------------------------------------------------------------------
 
+export type QrPlacementAnchor = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+
 export interface QrPlacementPrefs {
-  /** Last QR x position as a fraction of page width [0..1] */
+  /** Last QR x position as a fraction of visible page width from top-left [0..1] */
   xFrac: number;
-  /** Last QR y position as a fraction of page height [0..1] */
+  /** Last QR y position as a fraction of visible page height from top-left [0..1] */
   yFrac: number;
-  /** Last QR width as a fraction of page width [0..1] */
+  /** Last QR width as a fraction of visible page width [0..1] */
   wFrac: number;
+  /** Last QR height as a fraction of visible page height [0..1] */
+  hFrac: number;
+  /** Closest corner anchor of the visible page */
+  anchor: QrPlacementAnchor;
+  /** Reference visible page width in PDF points (for matching physical size look across page sizes) */
+  referenceWidthPt: number;
+  /** Reference visible page height in PDF points */
+  referenceHeightPt: number;
+  /** Whether the user applied "Copy to all pages" in their previous session */
+  usedCopyToAllPages: boolean;
 }
 
 export const QR_PLACEMENT_PREFS_KEY = 'cac_qr_placement_v1';
 
-/** Bottom-right area, medium size */
+const VALID_ANCHORS = new Set<QrPlacementAnchor>([
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+]);
+
+/** Top-right default placement */
 export const DEFAULT_QR_PLACEMENT_PREFS: QrPlacementPrefs = {
-  xFrac: 0.72,
-  yFrac: 0.72,
+  xFrac: 0.78,
+  yFrac: 0.03,
   wFrac: 0.18,
+  hFrac: 0.127,
+  anchor: 'top-right',
+  referenceWidthPt: 595.28,
+  referenceHeightPt: 841.89,
+  usedCopyToAllPages: false,
 };
 
-/** Allowed ranges for each field */
+/** Allowed ranges for each numeric field */
 const QR_FRAC_RANGES = {
   xFrac: { min: 0, max: 0.96 },
   yFrac: { min: 0, max: 0.96 },
   wFrac: { min: 0.04, max: 0.85 },
+  hFrac: { min: 0.02, max: 0.85 },
+  refPt: { min: 50, max: 50000 },
 } as const;
 
 function isValidFrac(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+export function inferPlacementAnchor(coords: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}): QrPlacementAnchor {
+  const cx = coords.x + coords.w / 2;
+  const cy = coords.y + coords.h / 2;
+  if (cy < 0.5) {
+    return cx < 0.5 ? 'top-left' : 'top-right';
+  }
+  return cx < 0.5 ? 'bottom-left' : 'bottom-right';
+}
+
+function removeStorageItem(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Ignore storage delete errors
+  }
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage delete errors
+  }
 }
 
 export function loadQrPlacementPrefs(): QrPlacementPrefs {
@@ -174,40 +228,108 @@ export function loadQrPlacementPrefs(): QrPlacementPrefs {
     const raw = readStorageItem(QR_PLACEMENT_PREFS_KEY);
     if (!raw) return { ...DEFAULT_QR_PLACEMENT_PREFS };
     const parsed = JSON.parse(raw) as Partial<QrPlacementPrefs>;
+    const xFrac = isValidFrac(parsed.xFrac, QR_FRAC_RANGES.xFrac.min, QR_FRAC_RANGES.xFrac.max)
+      ? parsed.xFrac
+      : DEFAULT_QR_PLACEMENT_PREFS.xFrac;
+    const yFrac = isValidFrac(parsed.yFrac, QR_FRAC_RANGES.yFrac.min, QR_FRAC_RANGES.yFrac.max)
+      ? parsed.yFrac
+      : DEFAULT_QR_PLACEMENT_PREFS.yFrac;
+    const wFrac = isValidFrac(parsed.wFrac, QR_FRAC_RANGES.wFrac.min, QR_FRAC_RANGES.wFrac.max)
+      ? parsed.wFrac
+      : DEFAULT_QR_PLACEMENT_PREFS.wFrac;
+    const hFrac = isValidFrac(parsed.hFrac, QR_FRAC_RANGES.hFrac.min, QR_FRAC_RANGES.hFrac.max)
+      ? parsed.hFrac
+      : Math.min(0.85, Math.max(0.02, wFrac * (595.28 / 841.89)));
+    const anchor =
+      typeof parsed.anchor === 'string' && VALID_ANCHORS.has(parsed.anchor as QrPlacementAnchor)
+        ? (parsed.anchor as QrPlacementAnchor)
+        : inferPlacementAnchor({ x: xFrac, y: yFrac, w: wFrac, h: hFrac });
+    const referenceWidthPt = isValidFrac(
+      parsed.referenceWidthPt,
+      QR_FRAC_RANGES.refPt.min,
+      QR_FRAC_RANGES.refPt.max
+    )
+      ? parsed.referenceWidthPt
+      : DEFAULT_QR_PLACEMENT_PREFS.referenceWidthPt;
+    const referenceHeightPt = isValidFrac(
+      parsed.referenceHeightPt,
+      QR_FRAC_RANGES.refPt.min,
+      QR_FRAC_RANGES.refPt.max
+    )
+      ? parsed.referenceHeightPt
+      : DEFAULT_QR_PLACEMENT_PREFS.referenceHeightPt;
+
     return {
-      xFrac: isValidFrac(parsed.xFrac, QR_FRAC_RANGES.xFrac.min, QR_FRAC_RANGES.xFrac.max)
-        ? parsed.xFrac
-        : DEFAULT_QR_PLACEMENT_PREFS.xFrac,
-      yFrac: isValidFrac(parsed.yFrac, QR_FRAC_RANGES.yFrac.min, QR_FRAC_RANGES.yFrac.max)
-        ? parsed.yFrac
-        : DEFAULT_QR_PLACEMENT_PREFS.yFrac,
-      wFrac: isValidFrac(parsed.wFrac, QR_FRAC_RANGES.wFrac.min, QR_FRAC_RANGES.wFrac.max)
-        ? parsed.wFrac
-        : DEFAULT_QR_PLACEMENT_PREFS.wFrac,
+      xFrac,
+      yFrac,
+      wFrac,
+      hFrac,
+      anchor,
+      referenceWidthPt,
+      referenceHeightPt,
+      usedCopyToAllPages: Boolean(parsed.usedCopyToAllPages),
     };
   } catch {
     return { ...DEFAULT_QR_PLACEMENT_PREFS };
   }
 }
 
-export function saveQrPlacementPrefs(prefs: QrPlacementPrefs): void {
+export function saveQrPlacementPrefs(prefs: Partial<QrPlacementPrefs>): void {
   const existing = loadQrPlacementPrefs();
+  const xFrac = isValidFrac(prefs.xFrac, QR_FRAC_RANGES.xFrac.min, QR_FRAC_RANGES.xFrac.max)
+    ? prefs.xFrac
+    : existing.xFrac;
+  const yFrac = isValidFrac(prefs.yFrac, QR_FRAC_RANGES.yFrac.min, QR_FRAC_RANGES.yFrac.max)
+    ? prefs.yFrac
+    : existing.yFrac;
+  const wFrac = isValidFrac(prefs.wFrac, QR_FRAC_RANGES.wFrac.min, QR_FRAC_RANGES.wFrac.max)
+    ? prefs.wFrac
+    : existing.wFrac;
+  const hFrac = isValidFrac(prefs.hFrac, QR_FRAC_RANGES.hFrac.min, QR_FRAC_RANGES.hFrac.max)
+    ? prefs.hFrac
+    : existing.hFrac;
+  const anchor =
+    typeof prefs.anchor === 'string' && VALID_ANCHORS.has(prefs.anchor as QrPlacementAnchor)
+      ? (prefs.anchor as QrPlacementAnchor)
+      : prefs.xFrac !== undefined || prefs.yFrac !== undefined
+      ? inferPlacementAnchor({ x: xFrac, y: yFrac, w: wFrac, h: hFrac })
+      : existing.anchor;
+  const referenceWidthPt = isValidFrac(
+    prefs.referenceWidthPt,
+    QR_FRAC_RANGES.refPt.min,
+    QR_FRAC_RANGES.refPt.max
+  )
+    ? prefs.referenceWidthPt
+    : existing.referenceWidthPt;
+  const referenceHeightPt = isValidFrac(
+    prefs.referenceHeightPt,
+    QR_FRAC_RANGES.refPt.min,
+    QR_FRAC_RANGES.refPt.max
+  )
+    ? prefs.referenceHeightPt
+    : existing.referenceHeightPt;
+
   const normalized: QrPlacementPrefs = {
-    xFrac: isValidFrac(prefs.xFrac, QR_FRAC_RANGES.xFrac.min, QR_FRAC_RANGES.xFrac.max)
-      ? prefs.xFrac
-      : existing.xFrac,
-    yFrac: isValidFrac(prefs.yFrac, QR_FRAC_RANGES.yFrac.min, QR_FRAC_RANGES.yFrac.max)
-      ? prefs.yFrac
-      : existing.yFrac,
-    wFrac: isValidFrac(prefs.wFrac, QR_FRAC_RANGES.wFrac.min, QR_FRAC_RANGES.wFrac.max)
-      ? prefs.wFrac
-      : existing.wFrac,
+    xFrac,
+    yFrac,
+    wFrac,
+    hFrac,
+    anchor,
+    referenceWidthPt,
+    referenceHeightPt,
+    usedCopyToAllPages:
+      typeof prefs.usedCopyToAllPages === 'boolean'
+        ? prefs.usedCopyToAllPages
+        : existing.usedCopyToAllPages,
   };
   writeStorageItem(QR_PLACEMENT_PREFS_KEY, JSON.stringify(normalized));
 }
 
+export function clearQrPlacementPrefs(): QrPlacementPrefs {
+  removeStorageItem(QR_PLACEMENT_PREFS_KEY);
+  return { ...DEFAULT_QR_PLACEMENT_PREFS };
+}
+
 export function resetQrPlacementPrefs(): QrPlacementPrefs {
-  const defaults = { ...DEFAULT_QR_PLACEMENT_PREFS };
-  writeStorageItem(QR_PLACEMENT_PREFS_KEY, JSON.stringify(defaults));
-  return defaults;
+  return clearQrPlacementPrefs();
 }
