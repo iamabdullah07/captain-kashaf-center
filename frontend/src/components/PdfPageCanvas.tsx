@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { Rnd } from 'react-rnd';
 import {
   clampSquarePlacement,
   computeClampedCanvasBackingScale,
+  computeQrLabelLayout,
   getMaxQrPrintPt,
   getMinQrPrintPt,
+  QR_LABEL_FONT_STACK,
   type PdfPageGeometry,
   type PdfPlacement,
 } from '../lib/pdfEditor';
@@ -18,22 +20,24 @@ interface PdfPageCanvasProps {
   placements: PdfPlacement[];
   selectedPlacementId: string | null;
   generatedQrDataUrl: string | null;
+  qrLabelText?: string;
   disabled?: boolean;
   fitContainerWidth?: boolean;
   maxBaseWidthPx?: number;
   showPageLabel?: boolean;
+  showBorder?: boolean;
   onSelectPlacement: (id: string) => void;
   onUpdatePlacement: (id: string, next: Pick<PdfPlacement, 'x' | 'y' | 'w' | 'h'>) => void;
   onLiveSizeChange?: (id: string, liveWidthPx: number, pageCssWidth: number) => void;
   onCanvasReady?: (canvas: HTMLCanvasElement) => void;
 }
 
-function DummyQrPlaceholder({ active }: { active: boolean }) {
+function DummyQrPlaceholder({ active, showBorder }: { active: boolean; showBorder: boolean }) {
   return (
     <div
       aria-label="QR preview placeholder"
-      className={`w-full h-full bg-white p-[10%] flex flex-col items-center justify-center relative select-none pointer-events-none border-2 ${
-        active ? 'border-[#D9A441]' : 'border-slate-400 border-dashed'
+      className={`w-full h-full bg-white p-[10%] flex flex-col items-center justify-center relative select-none pointer-events-none ${
+        showBorder ? (active ? 'border-2 border-[#D9A441]' : 'border-2 border-slate-400 border-dashed') : ''
       }`}
     >
       <svg
@@ -71,8 +75,8 @@ function DummyQrPlaceholder({ active }: { active: boolean }) {
 }
 
 const CORNER_HIT_STYLE_BASE = {
-  width: '18px',
-  height: '18px',
+  width: '14px',
+  height: '14px',
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
@@ -98,10 +102,12 @@ export function PdfPageCanvas({
   placements,
   selectedPlacementId,
   generatedQrDataUrl,
+  qrLabelText,
   disabled = false,
   fitContainerWidth = true,
   maxBaseWidthPx = 560,
   showPageLabel = false,
+  showBorder = true,
   onSelectPlacement,
   onUpdatePlacement,
   onLiveSizeChange,
@@ -114,6 +120,12 @@ export function PdfPageCanvas({
   onCanvasReadyRef.current = onCanvasReady;
 
   const [containerWidth, setContainerWidth] = useState<number>(maxBaseWidthPx);
+  const [liveBoxOverride, setLiveBoxOverride] = useState<{
+    id: string;
+    x: number;
+    y: number;
+    side: number;
+  } | null>(null);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1366,
     height: typeof window !== 'undefined' ? window.innerHeight : 768,
@@ -306,12 +318,12 @@ export function PdfPageCanvas({
   const pageRectW = measuredSize.width || cssWidth;
   const pageRectH = measuredSize.height || cssHeight;
   const pxPerPt = pageRectW / Math.max(1, pageGeom.displayedWidthPt);
-  const minCssPx = Math.max(24, Math.round(getMinQrPrintPt(pageGeom) * pxPerPt));
+  const minCssPx = Math.max(6, Math.round(getMinQrPrintPt(pageGeom) * pxPerPt));
   const maxCssPx = Math.max(minCssPx, Math.floor(getMaxQrPrintPt(pageGeom) * pxPerPt));
 
   const cornerHandles = useMemo(
     () => ({
-      bottomRight: { ...CORNER_HIT_STYLE_BASE, bottom: '-10px', right: '-10px' },
+      bottomRight: { ...CORNER_HIT_STYLE_BASE, bottom: '-8px', right: '-8px' },
     }),
     []
   );
@@ -381,73 +393,139 @@ export function PdfPageCanvas({
           const boxSide = Math.max(minCssPx, Math.round(placement.w * pageRectW));
           const active = placement.id === selectedPlacementId;
 
+          const effectiveX = liveBoxOverride?.id === placement.id ? liveBoxOverride.x : boxX;
+          const effectiveY = liveBoxOverride?.id === placement.id ? liveBoxOverride.y : boxY;
+          const effectiveSide =
+            liveBoxOverride?.id === placement.id ? liveBoxOverride.side : boxSide;
+          const labelLayout =
+            qrLabelText && pageRectW > 0 && pageRectH > 0
+              ? computeQrLabelLayout({
+                  text: qrLabelText,
+                  placement: {
+                    x: effectiveX / pageRectW,
+                    y: effectiveY / pageRectH,
+                    w: effectiveSide / pageRectW,
+                    h: effectiveSide / pageRectH,
+                  },
+                  pageWidthPt: pageGeom.displayedWidthPt,
+                  pageHeightPt: pageGeom.displayedHeightPt,
+                })
+              : null;
+
           return (
-            <Rnd
-              key={placement.id}
-              size={{ width: boxSide, height: boxSide }}
-              position={{ x: boxX, y: boxY }}
-              minWidth={minCssPx}
-              minHeight={minCssPx}
-              maxWidth={maxCssPx}
-              maxHeight={maxCssPx}
-              bounds="parent"
-              lockAspectRatio={true}
-              disableDragging={disabled}
-              cancel=".qr-resize-handle"
-              enableResizing={
-                disabled
-                  ? false
-                  : {
-                      topLeft: false,
-                      topRight: false,
-                      bottomLeft: false,
-                      bottomRight: true,
-                      top: false,
-                      right: false,
-                      bottom: false,
-                      left: false,
-                    }
-              }
-              resizeHandleStyles={cornerHandles}
-              resizeHandleClasses={cornerHandleClasses}
-              resizeHandleComponent={cornerHandleComponents}
-              onDragStart={() => onSelectPlacement(placement.id)}
-              onDragStop={(_e, data) => {
-                commitFromCssBox(placement.id, data.x, data.y, boxSide);
-              }}
-              onResizeStart={() => onSelectPlacement(placement.id)}
-              onResize={(_e, _dir, ref) => {
-                if (onLiveSizeChange) {
-                  const rect = wrapperRef.current?.getBoundingClientRect();
-                  const wCss = rect && rect.width > 0 ? rect.width : pageRectW;
-                  onLiveSizeChange(placement.id, ref.offsetWidth, wCss);
+            <Fragment key={placement.id}>
+              <Rnd
+                size={{ width: boxSide, height: boxSide }}
+                position={{ x: boxX, y: boxY }}
+                minWidth={minCssPx}
+                minHeight={minCssPx}
+                maxWidth={maxCssPx}
+                maxHeight={maxCssPx}
+                bounds="parent"
+                lockAspectRatio={true}
+                disableDragging={disabled}
+                cancel=".qr-resize-handle"
+                enableResizing={
+                  disabled || !showBorder
+                    ? false
+                    : {
+                        topLeft: false,
+                        topRight: false,
+                        bottomLeft: false,
+                        bottomRight: true,
+                        top: false,
+                        right: false,
+                        bottom: false,
+                        left: false,
+                      }
                 }
-              }}
-              onResizeStop={(_e, _dir, ref, _delta, position) => {
-                const side = Math.min(ref.offsetWidth, ref.offsetHeight);
-                commitFromCssBox(placement.id, position.x, position.y, side);
-              }}
-              style={{
-                zIndex: active ? 20 : 10,
-                touchAction: 'none',
-                cursor: disabled ? 'default' : 'move',
-              }}
-              className={`group ${active ? 'ring-2 ring-[#D9A441]' : ''}`}
-            >
-              {generatedQrDataUrl ? (
-                <div className="w-full h-full bg-white border border-slate-200 pointer-events-none select-none">
-                  <img
-                    src={generatedQrDataUrl}
-                    alt="Placed QR Code"
-                    draggable={false}
-                    className="w-full h-full object-contain block pointer-events-none select-none"
-                    style={{ imageRendering: 'pixelated' }}
-                  />
+                resizeHandleStyles={showBorder ? cornerHandles : undefined}
+                resizeHandleClasses={showBorder ? cornerHandleClasses : undefined}
+                resizeHandleComponent={showBorder ? cornerHandleComponents : undefined}
+                onDragStart={() => onSelectPlacement(placement.id)}
+                onDrag={(_e, data) => {
+                  setLiveBoxOverride({
+                    id: placement.id,
+                    x: data.x,
+                    y: data.y,
+                    side: boxSide,
+                  });
+                }}
+                onDragStop={(_e, data) => {
+                  setLiveBoxOverride(null);
+                  commitFromCssBox(placement.id, data.x, data.y, boxSide);
+                }}
+                onResizeStart={() => onSelectPlacement(placement.id)}
+                onResize={(_e, _dir, ref, _delta, position) => {
+                  const side = Math.min(ref.offsetWidth, ref.offsetHeight);
+                  setLiveBoxOverride({
+                    id: placement.id,
+                    x: position.x,
+                    y: position.y,
+                    side,
+                  });
+                  if (onLiveSizeChange) {
+                    const rect = wrapperRef.current?.getBoundingClientRect();
+                    const wCss = rect && rect.width > 0 ? rect.width : pageRectW;
+                    onLiveSizeChange(placement.id, ref.offsetWidth, wCss);
+                  }
+                }}
+                onResizeStop={(_e, _dir, ref, _delta, position) => {
+                  setLiveBoxOverride(null);
+                  const side = Math.min(ref.offsetWidth, ref.offsetHeight);
+                  commitFromCssBox(placement.id, position.x, position.y, side);
+                }}
+                style={{
+                  zIndex: active ? 20 : 10,
+                  touchAction: 'none',
+                  cursor: disabled ? 'default' : 'move',
+                }}
+                className={`group ${showBorder && active ? 'ring-2 ring-[#D9A441]' : ''}`}
+              >
+                {generatedQrDataUrl ? (
+                  <div
+                    className={`w-full h-full bg-white pointer-events-none select-none ${
+                      showBorder ? 'border border-slate-200' : ''
+                    }`}
+                  >
+                    <img
+                      src={generatedQrDataUrl}
+                      alt="Placed QR Code"
+                      draggable={false}
+                      className="w-full h-full object-contain block pointer-events-none select-none"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                  </div>
+                ) : (
+                  <DummyQrPlaceholder active={active} showBorder={showBorder} />
+                )}
+              </Rnd>
+
+              {labelLayout && (
+                <div
+                  data-testid="qr-filename-preview-label"
+                  dir="auto"
+                  style={{
+                    position: 'absolute',
+                    left: `${labelLayout.x * pageRectW}px`,
+                    top: `${labelLayout.y * pageRectH}px`,
+                    width: `${labelLayout.w * pageRectW}px`,
+                    height: `${labelLayout.h * pageRectH}px`,
+                    fontSize: `${labelLayout.fontSizePt * pxPerPt}px`,
+                    lineHeight: `${labelLayout.lineHeightPt * pxPerPt}px`,
+                    fontFamily: QR_LABEL_FONT_STACK,
+                    zIndex: active ? 19 : 9,
+                  }}
+                  className="pointer-events-none select-none flex flex-col justify-center items-center text-center text-[#0A1832] font-semibold overflow-hidden"
+                >
+                  {labelLayout.lines.map((line, i) => (
+                    <span key={i} dir="auto" className="block whitespace-pre w-full text-center">
+                      {line}
+                    </span>
+                  ))}
                 </div>
-              ) : (
-                <DummyQrPlaceholder active={active} />
               )}
-            </Rnd>
+            </Fragment>
           );
         })}
       </div>

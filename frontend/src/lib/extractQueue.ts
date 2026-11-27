@@ -4,7 +4,7 @@ import { normalizeIdKeyForGrouping, type ExtractTableRow } from './extractHelper
 export const DEFAULT_EXTRACTION_CONCURRENCY = 8;
 export const MAX_EXTRACTION_CONCURRENCY = 10;
 export const EXTRACTION_MAX_RETRIES = 2;
-export const EXTRACT_PROMPT_VERSION = 'v4-arabic-country-rules';
+export const EXTRACT_PROMPT_VERSION = 'v5-strict-mrz-passport-only';
 
 export function resolveExtractionConcurrency(requested?: number): number {
   const base =
@@ -457,6 +457,26 @@ export function mergeExtractRows(
   const mergedOrigNat = pickFirstNonEmpty(sortedByOrder.map((r) => r.originalScriptNationality));
   const mergedIdType = sortedByOrder.find((r) => r.idType)?.idType ?? null;
   const mergedSources = Array.from(new Set(sortedByOrder.map((r) => r.fileName))).join(' + ');
+  const passportMrzRow =
+    mergedIdType === 'passport'
+      ? sortedByOrder.find((r) => r.idType === 'passport' && r.mrzDocumentNumber)
+      : undefined;
+  const keepMrzMismatch = Boolean(
+    passportMrzRow?.mrzMismatch &&
+      passportMrzRow.mrzDocumentNumber &&
+      mergedId &&
+      normalizeIdKeyForGrouping(passportMrzRow.mrzDocumentNumber) !==
+        normalizeIdKeyForGrouping(mergedId)
+  );
+  const filteredWarnings = keepMrzMismatch
+    ? mergedWarnings
+    : mergedWarnings.filter((w) => !w.includes('disagrees with MRZ'));
+  const needsReview = Boolean(
+    mergedUnclear.length > 0 ||
+      sortedByOrder.some((r) => r.unknownNationality) ||
+      keepMrzMismatch ||
+      filteredWarnings.length > 0
+  );
 
   const mergedRow: ExtractTableRow = {
     ...primary,
@@ -468,11 +488,12 @@ export function mergeExtractRows(
     idType: mergedIdType,
     nationality: mergedNat,
     originalScriptNationality: mergedOrigNat || undefined,
-    mrzMismatch: sortedByOrder.some((r) => r.mrzMismatch),
+    mrzMismatch: keepMrzMismatch,
+    mrzDocumentNumber: passportMrzRow?.mrzDocumentNumber || undefined,
     unknownNationality: sortedByOrder.some((r) => r.unknownNationality),
     unclearFields: mergedUnclear.length > 0 ? mergedUnclear : undefined,
-    needsReview: sortedByOrder.some((r) => r.needsReview),
-    warnings: mergedWarnings.length > 0 ? mergedWarnings : undefined,
+    needsReview,
+    warnings: filteredWarnings.length > 0 ? filteredWarnings : undefined,
     manuallyEdited: true,
   };
 

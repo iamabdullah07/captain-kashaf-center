@@ -4,12 +4,16 @@ import {
   PDFArray,
   PDFDict,
   PDFDocument,
+  type PDFImage,
   PDFName,
   PDFNumber,
+  rgb,
+  StandardFonts,
 } from 'pdf-lib';
 
 export const PT_PER_CM = 72 / 2.54;
-export const MIN_QR_PRINT_CM = 2.5;
+export const MIN_QR_PRINT_CM = 0.5;
+export const SMALL_QR_WARNING_CM = 1.5;
 export const MAX_CANVAS_SIDE_PX = 4096;
 export const MAX_CANVAS_AREA_PX = 16_000_000;
 
@@ -218,9 +222,8 @@ export async function inspectPdfForEditing(pdfBytes: Uint8Array): Promise<PdfIns
 
 export function getMinQrPrintPt(pageGeom: PdfPageGeometry): number {
   const minPageSide = Math.min(pageGeom.displayedWidthPt, pageGeom.displayedHeightPt);
-  // Enforce at least 2.5 cm in PDF points, and at least 8% of the page's short side
-  // so high-DPI scanned pages (which often use pixel dimensions as points) stay scannable.
-  const floorPt = Math.max(MIN_QR_PRINT_CM * PT_PER_CM, minPageSide * 0.08);
+  // Allow QR codes down to 0.5 cm in PDF points (clamped on tiny pages)
+  const floorPt = MIN_QR_PRINT_CM * PT_PER_CM;
   return Math.min(floorPt, minPageSide * 0.85);
 }
 
@@ -230,7 +233,7 @@ export function getMaxQrPrintPt(pageGeom: PdfPageGeometry): number {
 
 /**
  * Ensures a QR placement stays strictly square in physical/displayed space,
- * respects minimum print size (~2.5 cm), and stays strictly inside page bounds.
+ * respects minimum print size (0.5 cm), and stays strictly inside page bounds.
  */
 export function clampSquarePlacement(
   raw: Pick<PdfPlacement, 'x' | 'y' | 'w' | 'h'>,
@@ -289,8 +292,11 @@ export function createDefaultPage1Placement(
 export function getQrWidthPctBounds(pageGeom: PdfPageGeometry): { minPct: number; maxPct: number } {
   const minPt = getMinQrPrintPt(pageGeom);
   const maxPt = getMaxQrPrintPt(pageGeom);
-  const minPct = Math.max(5, Math.min(60, Math.ceil((minPt / Math.max(1, pageGeom.displayedWidthPt)) * 100)));
-  const maxPct = Math.max(minPct, Math.min(60, Math.floor((maxPt / Math.max(1, pageGeom.displayedWidthPt)) * 100)));
+  const pageW = Math.max(1, pageGeom.displayedWidthPt);
+  const rawMin = (minPt / pageW) * 100;
+  const rawMax = (maxPt / pageW) * 100;
+  const minPct = Math.max(0.1, Math.min(60, Math.floor(rawMin * 10) / 10));
+  const maxPct = Math.max(minPct, Math.min(60, Math.floor(rawMax)));
   return { minPct, maxPct };
 }
 
@@ -609,16 +615,387 @@ export function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return out;
 }
 
+export const QR_LABEL_FONT_STACK =
+  'system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif';
+
+export interface QrLabelLayout {
+  lines: string[];
+  fontSizePt: number;
+  lineHeightPt: number;
+  boxLeftPt: number;
+  boxTopPt: number;
+  boxWidthPt: number;
+  boxHeightPt: number;
+  /** Normalized [0..1] box coordinates relative to displayed page */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface RenderedQrLabelPng {
+  pngBytes: Uint8Array;
+  widthPt: number;
+  heightPt: number;
+}
+
+export type QrLabelPngRenderer = (
+  layout: QrLabelLayout
+) => RenderedQrLabelPng | null;
+
+/**
+ * Formats an uploaded document filename for printing directly below a placed QR.
+ * Strips only the trailing `.pdf` (or `.doc`/`.docx` when converted) extension while
+ * preserving every word, symbol (e.g. `$`), space, and Arabic character verbatim.
+ */
+export function formatQrPdfLabel(fileName: string | null | undefined): string {
+  if (!fileName) return '';
+  if (/\.pdf$/i.test(fileName)) {
+    return fileName.replace(/\.pdf$/i, '');
+  }
+  if (/\.docx?$/i.test(fileName)) {
+    return fileName.replace(/\.docx?$/i, '');
+  }
+  return fileName;
+}
+
+function detectFirstStrongDirection(text: string): 'rtl' | 'ltr' {
+  // Arabic / Hebrew strong RTL ranges vs Latin / Basic scripts
+  const rtlRe = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+  const ltrRe = /[A-Za-z]/;
+  for (const ch of text) {
+    if (rtlRe.test(ch)) return 'rtl';
+    if (ltrRe.test(ch)) return 'ltr';
+  }
+  return rtlRe.test(text) ? 'rtl' : 'ltr';
+}
+
+function splitGraphemes(token: string): string[] {
+  if (typeof Intl !== 'undefined') {
+    const intlWithSeg = Intl as unknown as {
+      Segmenter?: new (
+        locales?: string | string[],
+        options?: { granularity: 'grapheme' }
+      ) => { segment: (input: string) => Iterable<{ segment: string }> };
+    };
+    if (intlWithSeg.Segmenter) {
+      const segmenter = new intlWithSeg.Segmenter(undefined, { granularity: 'grapheme' });
+      return Array.from(segmenter.segment(token), (s) => s.segment);
+    }
+  }
+  return Array.from(token);
+}
+
+let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+function getBrowserMeasureContext(): CanvasRenderingContext2D | null {
+  if (cachedMeasureCtx !== undefined) return cachedMeasureCtx;
+  if (typeof document === 'undefined') {
+    cachedMeasureCtx = null;
+    return null;
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    cachedMeasureCtx = canvas.getContext('2d');
+    return cachedMeasureCtx;
+  } catch {
+    cachedMeasureCtx = null;
+    return null;
+  }
+}
+
+export function measureQrLabelTextWidthPt(text: string, fontSizePt: number): number {
+  const ctx = getBrowserMeasureContext();
+  if (ctx) {
+    ctx.font = `600 ${fontSizePt}px ${QR_LABEL_FONT_STACK}`;
+    return ctx.measureText(text).width;
+  }
+  let widthUnits = 0;
+  for (const ch of text) {
+    if (ch === ' ') {
+      widthUnits += 0.30;
+    } else if ('ilI1|.,:;\'"!'.includes(ch)) {
+      widthUnits += 0.35;
+    } else if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(ch)) {
+      widthUnits += 0.62;
+    } else if (/[A-ZWM@$%&]/.test(ch)) {
+      widthUnits += 0.72;
+    } else {
+      widthUnits += 0.56;
+    }
+  }
+  return widthUnits * fontSizePt;
+}
+
+function wrapLabelText(
+  text: string,
+  maxWidthPt: number,
+  fontSizePt: number,
+  measureWidthPt: (line: string, fontSizePt: number) => number
+): { lines: string[]; hadWordSplit: boolean } {
+  const tokens = text.split(/(\s+)/).filter((t) => t.length > 0);
+  const lines: string[] = [];
+  let currentLine = '';
+  let pendingSpace = '';
+  let hadWordSplit = false;
+
+  for (const token of tokens) {
+    if (/^\s+$/.test(token)) {
+      if (currentLine.length > 0) {
+        pendingSpace += token;
+      }
+      continue;
+    }
+
+    const candidate = currentLine ? `${currentLine}${pendingSpace}${token}` : token;
+    if (measureWidthPt(candidate, fontSizePt) <= maxWidthPt) {
+      currentLine = candidate;
+      pendingSpace = '';
+      continue;
+    }
+
+    if (currentLine) {
+      lines.push(currentLine);
+      currentLine = '';
+      pendingSpace = '';
+    }
+
+    if (measureWidthPt(token, fontSizePt) <= maxWidthPt) {
+      currentLine = token;
+      continue;
+    }
+
+    // Single unbroken token exceeds maxWidthPt: break only at grapheme boundaries without dropping chars
+    hadWordSplit = true;
+    const graphemes = splitGraphemes(token);
+    let chunk = '';
+    for (const g of graphemes) {
+      const next = `${chunk}${g}`;
+      if (chunk.length > 0 && measureWidthPt(next, fontSizePt) > maxWidthPt) {
+        lines.push(chunk);
+        chunk = g;
+      } else {
+        chunk = next;
+      }
+    }
+    currentLine = chunk;
+  }
+
+  if (currentLine.length > 0) {
+    lines.push(currentLine);
+  }
+
+  return { lines, hadWordSplit };
+}
+
+/**
+ * Computes the bounding rectangle and wrapped typography for the filename label
+ * directly below a placed QR code. Ensures the text never crosses page edges or the QR box.
+ */
+export function computeQrLabelLayout(params: {
+  text: string;
+  placement: Pick<PdfPlacement, 'x' | 'y' | 'w' | 'h'>;
+  pageWidthPt: number;
+  pageHeightPt: number;
+  measureWidthPt?: (line: string, fontSizePt: number) => number;
+}): QrLabelLayout | null {
+  const { text, placement, pageWidthPt, pageHeightPt } = params;
+  if (!text || text.trim().length === 0 || pageWidthPt <= 0 || pageHeightPt <= 0) {
+    return null;
+  }
+
+  const measureFn = params.measureWidthPt ?? measureQrLabelTextWidthPt;
+
+  const qrLeftPt = placement.x * pageWidthPt;
+  const qrTopPt = placement.y * pageHeightPt;
+  const qrWidthPt = placement.w * pageWidthPt;
+  const qrHeightPt = placement.h * pageHeightPt;
+  const qrBottomPt = qrTopPt + qrHeightPt;
+  const qrCenterXPt = qrLeftPt + qrWidthPt / 2;
+
+  const marginXPt = Math.min(8, Math.max(3, pageWidthPt * 0.015));
+  const marginBottomPt = Math.min(6, Math.max(2, pageHeightPt * 0.008));
+  const gapFromQrPt = Math.max(1.5, Math.min(3.5, qrHeightPt * 0.04));
+
+  const labelTopPt = qrBottomPt + gapFromQrPt;
+  const availableHeightPt = pageHeightPt - marginBottomPt - labelTopPt;
+  if (availableHeightPt < 3.5) {
+    return null;
+  }
+
+  const maxPageTextWPt = Math.max(12, pageWidthPt - marginXPt * 2);
+  const padXPt = 1.5;
+  const padYPt = 1;
+  const startFontPt = Math.min(7.5, Math.max(5.2, qrHeightPt * 0.14));
+  const preferredWidthPt = Math.min(maxPageTextWPt, Math.max(qrWidthPt + 24, 150));
+  const widthCandidates = Array.from(
+    new Set([
+      preferredWidthPt,
+      Math.min(maxPageTextWPt, Math.max(preferredWidthPt, 220)),
+      maxPageTextWPt,
+    ])
+  );
+
+  let chosen: {
+    lines: string[];
+    fontSizePt: number;
+    lineHeightPt: number;
+    boxWidthPt: number;
+    boxHeightPt: number;
+  } | null = null;
+
+  // Pass 1: Prefer unbroken words within neat width before allowing word splits
+  for (const widthCapPt of widthCandidates) {
+    const innerMaxW = Math.max(6, widthCapPt - padXPt * 2);
+    for (let fontPt = startFontPt; fontPt >= 4.0; fontPt -= 0.4) {
+      const f = Number(fontPt.toFixed(2));
+      const { lines, hadWordSplit } = wrapLabelText(text, innerMaxW, f, measureFn);
+      if (hadWordSplit) continue;
+      const lineHeightPt = f * 1.24;
+      const totalH = lines.length * lineHeightPt + padYPt * 2;
+      if (totalH <= availableHeightPt && (lines.length <= 4 || widthCapPt >= maxPageTextWPt)) {
+        const widest = Math.max(...lines.map((l) => measureFn(l, f)));
+        chosen = {
+          lines,
+          fontSizePt: f,
+          lineHeightPt,
+          boxWidthPt: Math.min(maxPageTextWPt, Math.max(12, Math.ceil(widest + padXPt * 2))),
+          boxHeightPt: totalH,
+        };
+        break;
+      }
+    }
+    if (chosen) break;
+  }
+
+  // Pass 2: Fallback allowing grapheme splits or smaller font for huge unbroken tokens / tight bottom
+  if (!chosen) {
+    for (const widthCapPt of widthCandidates) {
+      const innerMaxW = Math.max(6, widthCapPt - padXPt * 2);
+      for (let fontPt = startFontPt; fontPt >= 2.6; fontPt -= 0.3) {
+        const f = Number(fontPt.toFixed(2));
+        const { lines } = wrapLabelText(text, innerMaxW, f, measureFn);
+        const lineHeightPt = f * 1.24;
+        const totalH = lines.length * lineHeightPt + padYPt * 2;
+        if (totalH <= availableHeightPt) {
+          const widest = Math.max(...lines.map((l) => measureFn(l, f)));
+          chosen = {
+            lines,
+            fontSizePt: f,
+            lineHeightPt,
+            boxWidthPt: Math.min(maxPageTextWPt, Math.max(12, Math.ceil(widest + padXPt * 2))),
+            boxHeightPt: totalH,
+          };
+          break;
+        }
+      }
+      if (chosen) break;
+    }
+  }
+
+  if (!chosen) {
+    const minF = 2.6;
+    const innerMaxW = Math.max(6, maxPageTextWPt - padXPt * 2);
+    const { lines } = wrapLabelText(text, innerMaxW, minF, measureFn);
+    const lineHeightPt = Math.min(minF * 1.2, availableHeightPt / Math.max(1, lines.length));
+    const effectiveFontPt = Math.max(2.2, Math.min(minF, lineHeightPt / 1.15));
+    const widest = Math.max(...lines.map((l) => measureFn(l, effectiveFontPt)));
+    chosen = {
+      lines,
+      fontSizePt: effectiveFontPt,
+      lineHeightPt,
+      boxWidthPt: Math.min(maxPageTextWPt, Math.max(12, Math.ceil(widest + padXPt * 2))),
+      boxHeightPt: Math.min(availableHeightPt, lines.length * lineHeightPt + padYPt * 2),
+    };
+  }
+
+  const boxLeftPt = Math.max(
+    marginXPt,
+    Math.min(pageWidthPt - marginXPt - chosen.boxWidthPt, qrCenterXPt - chosen.boxWidthPt / 2)
+  );
+
+  return {
+    lines: chosen.lines,
+    fontSizePt: chosen.fontSizePt,
+    lineHeightPt: chosen.lineHeightPt,
+    boxLeftPt,
+    boxTopPt: labelTopPt,
+    boxWidthPt: chosen.boxWidthPt,
+    boxHeightPt: chosen.boxHeightPt,
+    x: boxLeftPt / pageWidthPt,
+    y: labelTopPt / pageHeightPt,
+    w: chosen.boxWidthPt / pageWidthPt,
+    h: chosen.boxHeightPt / pageHeightPt,
+  };
+}
+
+/**
+ * Renders a wrapped label layout to a crisp transparent PNG via browser HTML5 Canvas
+ * so Unicode, special symbols (`$`), Arabic shaping, and BiDi ordering print accurately.
+ */
+export function renderQrLabelLayoutToPng(layout: QrLabelLayout): RenderedQrLabelPng | null {
+  if (typeof document === 'undefined') return null;
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    canvas = document.createElement('canvas');
+    const dpiScale = 4;
+    const pxW = Math.max(4, Math.ceil(layout.boxWidthPt * dpiScale));
+    const pxH = Math.max(4, Math.ceil(layout.boxHeightPt * dpiScale));
+    canvas.width = pxW;
+    canvas.height = pxH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.scale(dpiScale, dpiScale);
+    ctx.clearRect(0, 0, layout.boxWidthPt, layout.boxHeightPt);
+    ctx.font = `600 ${layout.fontSizePt}px ${QR_LABEL_FONT_STACK}`;
+    ctx.fillStyle = '#0A1832';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const totalTextH = layout.lines.length * layout.lineHeightPt;
+    const startY = (layout.boxHeightPt - totalTextH) / 2 + layout.lineHeightPt / 2;
+    const maxDrawWidth = Math.max(1, layout.boxWidthPt - 1);
+
+    for (let i = 0; i < layout.lines.length; i++) {
+      const line = layout.lines[i];
+      ctx.direction = detectFirstStrongDirection(line);
+      ctx.fillText(line, layout.boxWidthPt / 2, startY + i * layout.lineHeightPt, maxDrawWidth);
+    }
+
+    const dataUrl = canvas.toDataURL('image/png');
+    return {
+      pngBytes: dataUrlToUint8Array(dataUrl),
+      widthPt: layout.boxWidthPt,
+      heightPt: layout.boxHeightPt,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+}
+
+function isWinAnsiPrintable(text: string): boolean {
+  return /^[\x20-\x7E\xA0-\xFF\r\n]*$/.test(text);
+}
+
 /**
  * Embeds the verified QR PNG ONCE in the PDF and stamps it at every placed coordinate.
+ * When `labelText` is provided, draws the label directly below each placed QR code.
  * Never passes ignoreEncryption: true.
  */
 export async function embedQrIntoPdf(params: {
   pdfBytes: Uint8Array;
   qrPngBytes: Uint8Array;
   placements: PdfPlacement[];
+  labelText?: string;
+  renderLabelPng?: QrLabelPngRenderer;
 }): Promise<Uint8Array> {
-  const { pdfBytes, qrPngBytes, placements } = params;
+  const { pdfBytes, qrPngBytes, placements, labelText, renderLabelPng } = params;
   if (placements.length === 0) {
     throw new Error('Place at least one QR code on the document before generating.');
   }
@@ -629,6 +1006,12 @@ export async function embedQrIntoPdf(params: {
 
   // Embed once and reuse across all placements/pages so PDF size stays small
   const embeddedQr = await pdfDoc.embedPng(qrPngBytes);
+  const cleanLabel = formatQrPdfLabel(labelText);
+  const effectiveRenderer: QrLabelPngRenderer | undefined =
+    renderLabelPng ?? (typeof document !== 'undefined' ? renderQrLabelLayoutToPng : undefined);
+
+  const labelImageCache = new Map<string, PDFImage>();
+  let fallbackHelvetica: Awaited<ReturnType<typeof pdfDoc.embedFont>> | null = null;
 
   for (const placement of placements) {
     const page = pages[placement.pageIndex];
@@ -650,6 +1033,87 @@ export async function embedQrIntoPdf(params: {
       height: drawOpts.height,
       rotate: degrees(drawOpts.rotateDegrees),
     });
+
+    if (cleanLabel) {
+      const labelLayout = computeQrLabelLayout({
+        text: cleanLabel,
+        placement: { ...placement, ...clamped },
+        pageWidthPt: pageGeom.displayedWidthPt,
+        pageHeightPt: pageGeom.displayedHeightPt,
+      });
+
+      if (labelLayout) {
+        const renderedPng = effectiveRenderer ? effectiveRenderer(labelLayout) : null;
+        if (renderedPng) {
+          const cacheKey = `${labelLayout.lines.join('\n')}|${labelLayout.boxWidthPt.toFixed(
+            1
+          )}|${labelLayout.boxHeightPt.toFixed(1)}|${labelLayout.fontSizePt.toFixed(2)}`;
+          let embeddedLabel = labelImageCache.get(cacheKey);
+          if (!embeddedLabel) {
+            embeddedLabel = await pdfDoc.embedPng(renderedPng.pngBytes);
+            labelImageCache.set(cacheKey, embeddedLabel);
+          }
+
+          const labelDraw = placementToPdfDrawOptions(
+            {
+              id: `${placement.id}-label`,
+              pageIndex: placement.pageIndex,
+              x: labelLayout.x,
+              y: labelLayout.y,
+              w: labelLayout.w,
+              h: labelLayout.h,
+            },
+            pageGeom
+          );
+
+          page.drawImage(embeddedLabel, {
+            x: labelDraw.x,
+            y: labelDraw.y,
+            width: labelDraw.width,
+            height: labelDraw.height,
+            rotate: degrees(labelDraw.rotateDegrees),
+          });
+        } else if (isWinAnsiPrintable(cleanLabel)) {
+          if (!fallbackHelvetica) {
+            fallbackHelvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
+          }
+          const safeUnit = pageGeom.userUnit > 0 ? pageGeom.userUnit : 1;
+          const fontSizeUser = labelLayout.fontSizePt / safeUnit;
+          const topPadPt =
+            (labelLayout.boxHeightPt - labelLayout.lines.length * labelLayout.lineHeightPt) / 2;
+
+          for (let i = 0; i < labelLayout.lines.length; i++) {
+            const line = labelLayout.lines[i];
+            const lineWidthPt = fallbackHelvetica.widthOfTextAtSize(line, fontSizeUser) * safeUnit;
+            const lineLeftPt =
+              labelLayout.boxLeftPt + Math.max(0, (labelLayout.boxWidthPt - lineWidthPt) / 2);
+            const baselinePt =
+              labelLayout.boxTopPt + topPadPt + i * labelLayout.lineHeightPt + labelLayout.fontSizePt * 0.85;
+
+            const lineDraw = placementToPdfDrawOptions(
+              {
+                id: `${placement.id}-line-${i}`,
+                pageIndex: placement.pageIndex,
+                x: lineLeftPt / pageGeom.displayedWidthPt,
+                y: baselinePt / pageGeom.displayedHeightPt,
+                w: Math.max(0.001, lineWidthPt / pageGeom.displayedWidthPt),
+                h: 0,
+              },
+              pageGeom
+            );
+
+            page.drawText(line, {
+              x: lineDraw.x,
+              y: lineDraw.y,
+              size: fontSizeUser,
+              font: fallbackHelvetica,
+              color: rgb(10 / 255, 24 / 255, 50 / 255),
+              rotate: degrees(lineDraw.rotateDegrees),
+            });
+          }
+        }
+      }
+    }
   }
 
   return new Uint8Array(await pdfDoc.save());

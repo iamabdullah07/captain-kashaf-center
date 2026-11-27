@@ -397,43 +397,100 @@ export function normalizeNationalityDemonym(raw: string | null | undefined): str
   return resolveNationalityForDocument({ nationality: raw }).nationality;
 }
 
+function icaoCharValue(ch: string): number {
+  if (ch === '<') return 0;
+  const code = ch.charCodeAt(0);
+  if (code >= 48 && code <= 57) return code - 48; // 0-9
+  if (code >= 65 && code <= 90) return code - 55; // A-Z -> 10..35
+  return -1;
+}
+
+export function computeIcaoCheckDigit(segment: string): number | null {
+  const weights = [7, 3, 1];
+  let sum = 0;
+  for (let i = 0; i < segment.length; i++) {
+    const val = icaoCharValue(segment[i]);
+    if (val < 0) return null;
+    sum += val * weights[i % 3];
+  }
+  return sum % 10;
+}
+
+function isValidMrzYymmdd(yymmdd: string): boolean {
+  if (!/^\d{6}$/.test(yymmdd)) return false;
+  const month = Number.parseInt(yymmdd.slice(2, 4), 10);
+  const day = Number.parseInt(yymmdd.slice(4, 6), 10);
+  return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+
+export function isValidPassportMrzLine1(rawLine1: string | null | undefined): boolean {
+  const line1 = normalizeEasternArabicDigits(cleanWhitespaceOnly(rawLine1, 128))
+    .replace(/\s+/g, '')
+    .toUpperCase();
+  return /^P[A-Z<][A-Z0-9<]{8,42}$/.test(line1) && line1.includes('<<');
+}
+
 /**
- * Extracts a passport/ID document number from ICAO 9303 MRZ lines for cross-checking only.
+ * Extracts a passport document number ONLY from valid ICAO 9303 TD3 passport MRZ lines
+ * that pass format, date-field, and all three Mod-10 check-digit validations.
+ * Returns empty string for non-passports, missing/partial MRZ, or unverified/hallucinated lines.
  */
 export function extractMrzDocumentNumber(raw: {
   mrz_line1?: string | null;
   mrz_line2?: string | null;
   mrz_document_number?: string | null;
 }): string {
+  const rawLine1 = cleanWhitespaceOnly(raw.mrz_line1, 128);
+  if (rawLine1 && !isValidPassportMrzLine1(rawLine1)) {
+    return '';
+  }
+
   const line2 = normalizeEasternArabicDigits(cleanWhitespaceOnly(raw.mrz_line2, 128))
     .replace(/\s+/g, '')
     .toUpperCase();
-  if (line2.length >= 10 && /^[A-Z0-9<]{10,}$/.test(line2)) {
-    const candidate = line2.slice(0, 9).replace(/</g, '').trim();
-    if (candidate.length >= 4 && /\d/.test(candidate)) {
-      return candidate;
-    }
+
+  // ICAO 9303 TD3 line 2: 9-char doc# + check + 3-letter nat + 6-digit DOB + check + sex + 6-digit expiry + check (+ optional personal# up to 44 chars)
+  if (
+    line2.length < 28 ||
+    line2.length > 44 ||
+    !/^[A-Z0-9<]{9}[0-9][A-Z<]{3}[0-9]{6}[0-9][MFX<][0-9]{6}[0-9][A-Z0-9<]{0,16}$/.test(line2)
+  ) {
+    return '';
   }
 
-  const line1 = normalizeEasternArabicDigits(cleanWhitespaceOnly(raw.mrz_line1, 128))
-    .replace(/\s+/g, '')
-    .toUpperCase();
-  if (line1.length >= 15 && /^[IAC][A-Z0-9<]{14,}$/.test(line1)) {
-    const candidate = line1.slice(5, 14).replace(/</g, '').trim();
-    if (candidate.length >= 4 && /\d/.test(candidate)) {
-      return candidate;
-    }
+  const docSegment = line2.slice(0, 9);
+  const docCheck = Number.parseInt(line2[9], 10);
+  const dobSegment = line2.slice(13, 19);
+  const dobCheck = Number.parseInt(line2[19], 10);
+  const expSegment = line2.slice(21, 27);
+  const expCheck = Number.parseInt(line2[27], 10);
+
+  if (!isValidMrzYymmdd(dobSegment) || !isValidMrzYymmdd(expSegment)) {
+    return '';
+  }
+  if (
+    computeIcaoCheckDigit(docSegment) !== docCheck ||
+    computeIcaoCheckDigit(dobSegment) !== dobCheck ||
+    computeIcaoCheckDigit(expSegment) !== expCheck
+  ) {
+    return '';
+  }
+
+  const candidate = docSegment.replace(/</g, '').trim();
+  if (candidate.length < 4 || !/\d/.test(candidate)) {
+    return '';
   }
 
   const explicit = normalizeEasternArabicDigits(cleanWhitespaceOnly(raw.mrz_document_number, 64))
     .replace(/</g, '')
     .replace(/\s+/g, '')
+    .toUpperCase()
     .trim();
-  if (explicit.length >= 4 && /\d/.test(explicit)) {
-    return explicit;
+  if (explicit && normalizeIdForComparison(explicit) !== normalizeIdForComparison(candidate)) {
+    return '';
   }
 
-  return '';
+  return candidate;
 }
 
 export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): NormalizedExtractedDoc {
@@ -573,12 +630,20 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
     normalizedDates.push(conv.converted);
   }
 
-  // 5. Passport MRZ cross-check (flag warning without overwriting printed ID)
-  const mrzDoc = extractMrzDocumentNumber(raw);
+  // 5. Passport MRZ cross-check: ONLY for passports where BOTH real TD3 MRZ lines pass ICAO format & check-digit validation
+  const mrzDoc =
+    idType === 'passport' && isValidPassportMrzLine1(raw.mrz_line1)
+      ? extractMrzDocumentNumber(raw)
+      : '';
   const printedComparable = normalizeIdForComparison(idNumber);
   const mrzComparable = normalizeIdForComparison(mrzDoc);
   const hasMrzDisagreement = Boolean(
-    idNumber && mrzDoc && printedComparable && mrzComparable && printedComparable !== mrzComparable
+    idType === 'passport' &&
+      idNumber &&
+      mrzDoc &&
+      printedComparable &&
+      mrzComparable &&
+      printedComparable !== mrzComparable
   );
 
   if (hasMrzDisagreement) {

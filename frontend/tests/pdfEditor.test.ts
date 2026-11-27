@@ -6,12 +6,14 @@ import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   clampSquarePlacement,
   computeClampedCanvasBackingScale,
+  computeQrLabelLayout,
   copyPlacementOntoTargetPage,
   copyPlacementToAllDocumentPages,
   copyPlacementToPage,
   createDefaultPage1Placement,
   createPlacementFromPrefs,
   embedQrIntoPdf,
+  formatQrPdfLabel,
   getMinQrPrintPt,
   getPlacementPrintCm,
   getQrWidthPctBounds,
@@ -347,9 +349,10 @@ describe('PDF Editor Geometry, Coordinates, Security & Deduplication', () => {
     expect(inspection.pageCount).toBe(120);
 
     const p1 = createDefaultPage1Placement(inspection.pages[0], 'p1');
-    const tinyAttempt = clampSquarePlacement({ x: 0.9, y: 0.9, w: 0.01, h: 0.01 }, inspection.pages[0]);
+    const tinyAttempt = clampSquarePlacement({ x: 0.9, y: 0.9, w: 0.005, h: 0.005 }, inspection.pages[0]);
     const printCm = getPlacementPrintCm({ id: 'tiny', pageIndex: 0, ...tinyAttempt }, inspection.pages[0]);
-    expect(printCm.widthCm).toBeGreaterThanOrEqual(2.4);
+    expect(printCm.widthCm).toBeGreaterThanOrEqual(0.5);
+    expect(printCm.widthCm).toBeLessThanOrEqual(0.6);
     expect(tinyAttempt.x + tinyAttempt.w).toBeLessThanOrEqual(1.0001);
     expect(tinyAttempt.y + tinyAttempt.h).toBeLessThanOrEqual(1.0001);
 
@@ -682,15 +685,16 @@ describe('Arabic/Scanned, Cropped, Multi-Page, Large PDFs & Dark Content Detecti
     const inspection = await inspectPdfForEditing(pdfBytes);
     const geom0 = inspection.pages[0];
 
-    // On 2480pt wide scan, min QR size stays >= 8% of page width so it prints scannably on A4
+    // On 2480pt wide scan, min QR size stays >= 0.5 cm in PDF points and allows small placement without blocking
     const minPt = getMinQrPrintPt(geom0);
-    expect(minPt / geom0.displayedWidthPt).toBeGreaterThanOrEqual(0.079);
+    expect(minPt / (72 / 2.54)).toBeCloseTo(0.5, 2);
     const bounds = getQrWidthPctBounds(geom0);
-    expect(bounds.minPct).toBeGreaterThanOrEqual(8);
+    expect(bounds.minPct).toBeGreaterThanOrEqual(0.1);
+    expect(bounds.minPct).toBeLessThan(2);
     expect(bounds.maxPct).toBeGreaterThan(bounds.minPct);
 
-    const tinyAttempt = clampSquarePlacement({ x: 0.95, y: 0.95, w: 0.01, h: 0.01 }, geom0);
-    expect(tinyAttempt.w).toBeGreaterThanOrEqual(0.079);
+    const tinyAttempt = clampSquarePlacement({ x: 0.95, y: 0.95, w: 0.001, h: 0.001 }, geom0);
+    expect(tinyAttempt.w * geom0.displayedWidthPt).toBeCloseTo(minPt, 2);
     expect(tinyAttempt.x + tinyAttempt.w).toBeLessThanOrEqual(1.0001);
 
     const outBytes = await embedQrIntoPdf({
@@ -895,5 +899,77 @@ describe('Multi-Page Toggles, Copy Actions, Saved Placement Reuse & Small-Page C
       jsPage.cleanup();
     }
     await pdfJsDoc.loadingTask.destroy();
+  });
+
+  it('formats exact filename labels without .pdf and lays them out below QR without crossing page edges or QR', async () => {
+    expect(formatQrPdfLabel('$RA1IY0T - سائق محمد - 4821 ABC.pdf')).toBe(
+      '$RA1IY0T - سائق محمد - 4821 ABC'
+    );
+    expect(formatQrPdfLabel('Driver.v2.REPORT.PDF')).toBe('Driver.v2.REPORT');
+    expect(formatQrPdfLabel('driver-note.docx')).toBe('driver-note');
+
+    const pageW = 595.28;
+    const pageH = 841.89;
+
+    // 1. Long filename near right edge with tiny 0.5cm QR wraps/shrinks cleanly within bounds
+    const longLabel = 'MUHAMMAD AL-QAHTANI - VEHICLE 4821 ABC - $RA1IY0T - سائق محمد القحطاني';
+    const tinyRightQr: PdfPlacement = {
+      id: 'tiny-right',
+      pageIndex: 0,
+      x: 0.94,
+      y: 0.1,
+      w: 0.024,
+      h: 0.024 * (pageW / pageH),
+    };
+    const layout = computeQrLabelLayout({
+      text: longLabel,
+      placement: tinyRightQr,
+      pageWidthPt: pageW,
+      pageHeightPt: pageH,
+    });
+    expect(layout).not.toBeNull();
+    // Preserves every character/word without dropping or truncating
+    expect(layout!.lines.join(' ')).toBe(longLabel);
+    // Strictly below QR (never crosses/overlaps QR)
+    const qrBottomPt = (tinyRightQr.y + tinyRightQr.h) * pageH;
+    expect(layout!.boxTopPt).toBeGreaterThan(qrBottomPt);
+    // Strictly inside page margins
+    expect(layout!.boxLeftPt).toBeGreaterThan(0);
+    expect(layout!.boxLeftPt + layout!.boxWidthPt).toBeLessThan(pageW);
+    expect(layout!.boxTopPt + layout!.boxHeightPt).toBeLessThan(pageH);
+
+    // 2. Embed PNG-rendered Arabic + $ label onto rotated (90°) PDF page and verify image XObject reuse
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage([595.28, 841.89]);
+    page.setRotation(degrees(90));
+    const pdfBytes = new Uint8Array(await pdfDoc.save());
+
+    const qr = makeSampleQrPng('https://example.com/q/ArabicLabel');
+    const pngBytes = encodeRgbaToPng(4, 2, new Uint8ClampedArray(4 * 2 * 4).fill(255));
+
+    const capturedLayouts: Array<{ lines: string[]; w: number; h: number }> = [];
+    const stamped = await embedQrIntoPdf({
+      pdfBytes,
+      qrPngBytes: qr.pngBytes,
+      placements: [{ id: 'p-rot', pageIndex: 0, x: 0.7, y: 0.1, w: 0.12, h: 0.17 }],
+      labelText: '$RA1IY0T - سائق محمد.pdf',
+      renderLabelPng: (l) => {
+        capturedLayouts.push({ lines: l.lines, w: l.boxWidthPt, h: l.boxHeightPt });
+        return { pngBytes, widthPt: l.boxWidthPt, heightPt: l.boxHeightPt };
+      },
+    });
+
+    expect(capturedLayouts).toHaveLength(1);
+    expect(capturedLayouts[0].lines.join(' ')).toBe('$RA1IY0T - سائق محمد');
+
+    const reloaded = await PDFDocument.load(stamped);
+    let imageCount = 0;
+    for (const [, obj] of reloaded.context.enumerateIndirectObjects()) {
+      if (obj instanceof PDFStream && obj.dict.lookup(PDFName.of('Subtype')) === PDFName.of('Image')) {
+        imageCount++;
+      }
+    }
+    // 1 QR PNG + 1 Label PNG
+    expect(imageCount).toBe(2);
   });
 });

@@ -1,5 +1,5 @@
-const CACHE_NAME = 'captain-kashaf-qr-v3';
-const SHELL_ASSETS = ['./', './index.html', './manifest.webmanifest', './logo.png', './favicon.png'];
+const CACHE_NAME = 'captain-kashaf-qr-v4';
+const SHELL_ASSETS = ['./', './index.html', './manifest.webmanifest', './logo-ck.png', './favicon-ck.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

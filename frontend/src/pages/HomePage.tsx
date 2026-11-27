@@ -48,6 +48,7 @@ import {
 import {
   dataUrlToUint8Array,
   embedQrIntoPdf,
+  formatQrPdfLabel,
   inspectPdfForEditing,
   type PdfInspectionResult,
   type PdfPlacement,
@@ -500,10 +501,12 @@ export function HomePage() {
     setDownloadingPlacedPdf(true);
     try {
       const qrPngBytes = dataUrlToUint8Array(pdfEmbedQrPngDataUrl);
+      const labelText = formatQrPdfLabel(pdfSession.file.name);
       const outputBytes = await embedQrIntoPdf({
         pdfBytes: pdfSession.pdfBytes,
         qrPngBytes,
         placements,
+        labelText: labelText || undefined,
       });
       triggerPdfDownload(outputBytes, buildOutputPdfName(pdfSession.file.name));
       setPdfDownloadSuccess(true);
@@ -1074,6 +1077,7 @@ export function HomePage() {
                 inspection={pdfSession.inspection}
                 qrPngDataUrl={pdfEmbedQrPngDataUrl}
                 documentName={`Place the QR on your PDF — ${pdfSession.file.name}`}
+                sourceFileName={pdfSession.file.name}
                 stepNumber={4}
                 isGeneratingQr={loading || Boolean(pendingAutoPdfFile)}
                 downloading={downloadingPlacedPdf}

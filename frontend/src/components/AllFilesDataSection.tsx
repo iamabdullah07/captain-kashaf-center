@@ -27,8 +27,9 @@ import {
 } from '../lib/api';
 import {
   applyManualEditNormalization,
+  buildExtractDedupSummary,
+  deduplicateRowsById,
   DEFAULT_GEMINI_MODELS,
-  findDuplicateIdNumbers,
   formatCellCopyValue,
   formatColumnCopyText,
   formatCompactTokenCount,
@@ -37,8 +38,8 @@ import {
   getQuotaTubeTone,
   getShortModelBadge,
   loadExtractModelPrefs,
-  normalizeIdKeyForGrouping,
   saveExtractModelPrefs,
+  type DuplicateIdRemoval,
   type ExtractTableRow,
 } from '../lib/extractHelpers';
 import {
@@ -47,7 +48,6 @@ import {
   computeFileSha256Hex,
   createConcurrencyLimiter,
   DEFAULT_EXTRACTION_CONCURRENCY,
-  groupRowsByDocumentNumber,
   mergeExtractRows,
   resolveExtractionConcurrency,
   runSingleJobWithRetry,
@@ -99,6 +99,40 @@ interface PreparedJob {
   thumbnailUrl: string | null;
 }
 
+interface ExtractTableState {
+  rows: ExtractTableRow[];
+  totalUploadedCount: number;
+  removedDuplicates: DuplicateIdRemoval[];
+}
+
+const EMPTY_TABLE_STATE: ExtractTableState = {
+  rows: [],
+  totalUploadedCount: 0,
+  removedDuplicates: [],
+};
+
+function applyRowsUpdateWithDedup(
+  prev: ExtractTableState,
+  nextRows: ExtractTableRow[],
+  extraUploadedDelta = 0
+): ExtractTableState {
+  const { keptRows, removedDuplicates: newlyRemoved } = deduplicateRowsById(nextRows);
+  if (newlyRemoved.length === 0) {
+    return {
+      rows: keptRows,
+      totalUploadedCount: prev.totalUploadedCount + extraUploadedDelta,
+      removedDuplicates: prev.removedDuplicates,
+    };
+  }
+  const seenRemovedIds = new Set(prev.removedDuplicates.map((d) => d.rowId));
+  const appended = newlyRemoved.filter((d) => !seenRemovedIds.has(d.rowId));
+  return {
+    rows: keptRows,
+    totalUploadedCount: prev.totalUploadedCount + extraUploadedDelta,
+    removedDuplicates: appended.length > 0 ? [...prev.removedDuplicates, ...appended] : prev.removedDuplicates,
+  };
+}
+
 export function AllFilesDataSection() {
   const [config, setConfig] = useState<ExtractConfigResponse>({
     ok: true,
@@ -117,7 +151,8 @@ export function AllFilesDataSection() {
   const [selectedModel, setSelectedModel] = useState<string>(initialPrefs.selectedModel);
   const [allowFallback, setAllowFallback] = useState<boolean>(initialPrefs.allowFallback);
 
-  const [rows, setRows] = useState<ExtractTableRow[]>([]);
+  const [tableState, setTableState] = useState<ExtractTableState>(EMPTY_TABLE_STATE);
+  const rows = tableState.rows;
   const [selectedMergeIds, setSelectedMergeIds] = useState<Set<string>>(() => new Set());
   const [preparingBatch, setPreparingBatch] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -154,6 +189,7 @@ export function AllFilesDataSection() {
 
   const createdObjectUrlsRef = useRef<Set<string>>(new Set());
   const localFilesByJobIdRef = useRef<Map<string, File>>(new Map());
+  const cleanedRemovedRowIdsRef = useRef<Set<string>>(new Set());
   const sessionCacheRef = useRef<SessionExtractionCache>(new Map());
   const nextDisplayOrderRef = useRef<number>(1);
   const activeRunCountRef = useRef<number>(0);
@@ -232,8 +268,43 @@ export function AllFilesDataSection() {
     return () => window.clearInterval(id);
   }, [hasActiveWork, batchStartedAt, batchFinishedAt, rows.length]);
 
-  const duplicateIds = useMemo(() => findDuplicateIdNumbers(rows), [rows]);
-  const documentGroups = useMemo(() => groupRowsByDocumentNumber(rows), [rows]);
+  const dedupSummary = useMemo(
+    () =>
+      buildExtractDedupSummary({
+        rows: tableState.rows,
+        totalUploadedCount: tableState.totalUploadedCount,
+        removedDuplicates: tableState.removedDuplicates,
+      }),
+    [tableState]
+  );
+
+  // Clean up local file refs, selection checkboxes, and unused server temp files for removed duplicate rows
+  useEffect(() => {
+    const newlyRemoved = tableState.removedDuplicates.filter(
+      (d) => !cleanedRemovedRowIdsRef.current.has(d.rowId)
+    );
+    if (newlyRemoved.length === 0) return;
+
+    for (const d of newlyRemoved) {
+      cleanedRemovedRowIdsRef.current.add(d.rowId);
+      localFilesByJobIdRef.current.delete(d.jobId);
+      if (d.fileId && d.accessToken) {
+        const stillReferenced = rowsRef.current.some((r) => r.fileId === d.fileId);
+        if (!stillReferenced) {
+          void extractApi.deleteFile(d.fileId, d.accessToken).catch(() => {});
+        }
+      }
+    }
+
+    setSelectedMergeIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const d of newlyRemoved) {
+        if (next.delete(d.rowId)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [tableState.removedDuplicates]);
 
   const progressSummary = useMemo(() => {
     const total = rows.length;
@@ -271,7 +342,10 @@ export function AllFilesDataSection() {
         const blob = await extractApi.fetchFileBlob(fileId, accessToken);
         const objUrl = URL.createObjectURL(blob);
         createdObjectUrlsRef.current.add(objUrl);
-        setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, thumbnailUrl: objUrl } : r)));
+        setTableState((prev) => ({
+          ...prev,
+          rows: prev.rows.map((r) => (r.rowId === rowId ? { ...r, thumbnailUrl: objUrl } : r)),
+        }));
       } catch {
         // Icon badge fallback
       }
@@ -308,29 +382,33 @@ export function AllFilesDataSection() {
         const cached = sessionCacheRef.current.get(cacheKey);
         if (cached) {
           const elapsed = Math.max(1, Date.now() - startTs);
-          setRows((prev) =>
-            applyVerifiedExtractionResult(prev, {
-              requestedJobId: params.jobId,
-              response: {
-                ok: true,
-                jobId: params.jobId,
-                fileId: params.fileId,
-                modelUsed: cached.modelUsed,
-                durationMs: elapsed,
-                quota: cached.quota,
-                documents: cached.documents,
-                attempts: [],
-              },
-              elapsedMs: elapsed,
-              replaceExistingRowOnly: params.replaceExistingRowOnly,
-            })
+          setTableState((prev) =>
+            applyRowsUpdateWithDedup(
+              prev,
+              applyVerifiedExtractionResult(prev.rows, {
+                requestedJobId: params.jobId,
+                response: {
+                  ok: true,
+                  jobId: params.jobId,
+                  fileId: params.fileId,
+                  modelUsed: cached.modelUsed,
+                  durationMs: elapsed,
+                  quota: cached.quota,
+                  documents: cached.documents,
+                  attempts: [],
+                },
+                elapsedMs: elapsed,
+                replaceExistingRowOnly: params.replaceExistingRowOnly,
+              })
+            )
           );
           return;
         }
       }
 
-      setRows((prev) =>
-        prev.map((r) =>
+      setTableState((prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) =>
           r.jobId === params.jobId
             ? {
                 ...r,
@@ -342,8 +420,8 @@ export function AllFilesDataSection() {
                 startedAt: r.startedAt ?? startTs,
               }
             : r
-        )
-      );
+        ),
+      }));
 
       try {
         const res = await runSingleJobWithRetry({
@@ -374,20 +452,24 @@ export function AllFilesDataSection() {
         }
 
         const elapsed = Math.max(1, Date.now() - startTs);
-        setRows((prev) =>
-          applyVerifiedExtractionResult(prev, {
-            requestedJobId: params.jobId,
-            response: res,
-            elapsedMs: elapsed,
-            replaceExistingRowOnly: params.replaceExistingRowOnly,
-          })
+        setTableState((prev) =>
+          applyRowsUpdateWithDedup(
+            prev,
+            applyVerifiedExtractionResult(prev.rows, {
+              requestedJobId: params.jobId,
+              response: res,
+              elapsedMs: elapsed,
+              replaceExistingRowOnly: params.replaceExistingRowOnly,
+            })
+          )
         );
       } catch (err) {
         const elapsed = Math.max(1, Date.now() - startTs);
         const message = err instanceof Error ? err.message : 'Extraction failed.';
         applyQuotaFromError(err);
-        setRows((prev) =>
-          prev.map((r) =>
+        setTableState((prev) => ({
+          ...prev,
+          rows: prev.rows.map((r) =>
             r.jobId === params.jobId
               ? {
                   ...r,
@@ -397,8 +479,8 @@ export function AllFilesDataSection() {
                   elapsedMs: elapsed,
                 }
               : r
-          )
-        );
+          ),
+        }));
       }
     },
     [applyQuotaFromError, modelsList]
@@ -428,42 +510,47 @@ export function AllFilesDataSection() {
       const cached = sessionCacheRef.current.get(cacheKey);
       if (cached) {
         const elapsed = Math.max(1, Date.now() - startTs);
-        setRows((prev) =>
-          applyVerifiedExtractionResult(prev, {
-            requestedJobId: job.jobId,
-            response: {
-              ok: true,
-              jobId: job.jobId,
-              fileId: 'cached',
-              modelUsed: cached.modelUsed,
-              durationMs: elapsed,
-              quota: cached.quota,
-              documents: cached.documents,
-              attempts: [],
-            },
-            elapsedMs: elapsed,
-          })
+        setTableState((prev) =>
+          applyRowsUpdateWithDedup(
+            prev,
+            applyVerifiedExtractionResult(prev.rows, {
+              requestedJobId: job.jobId,
+              response: {
+                ok: true,
+                jobId: job.jobId,
+                fileId: 'cached',
+                modelUsed: cached.modelUsed,
+                durationMs: elapsed,
+                quota: cached.quota,
+                documents: cached.documents,
+                attempts: [],
+              },
+              elapsedMs: elapsed,
+            })
+          )
         );
         return [job.jobId];
       }
 
       try {
         const ingestRes = await runUploadSlot(async () => {
-          setRows((prev) =>
-            prev.map((r) =>
+          setTableState((prev) => ({
+            ...prev,
+            rows: prev.rows.map((r) =>
               r.jobId === job.jobId
                 ? { ...r, status: 'uploading', uploadProgress: 0, errorMessage: null, startedAt: startTs }
                 : r
-            )
-          );
+            ),
+          }));
           return await extractApi.ingestFileWithProgress({
             file: job.file,
             turnstileToken: '',
             batchTicket,
             onProgress: (pct) => {
-              setRows((prev) =>
-                prev.map((r) => (r.jobId === job.jobId ? { ...r, uploadProgress: pct } : r))
-              );
+              setTableState((prev) => ({
+                ...prev,
+                rows: prev.rows.map((r) => (r.jobId === job.jobId ? { ...r, uploadProgress: pct } : r)),
+              }));
             },
           });
         });
@@ -477,8 +564,9 @@ export function AllFilesDataSection() {
 
         const items = ingestRes.items ?? [];
         if (items.length === 0) {
-          setRows((prev) =>
-            prev.map((r) =>
+          setTableState((prev) => ({
+            ...prev,
+            rows: prev.rows.map((r) =>
               r.jobId === job.jobId
                 ? {
                     ...r,
@@ -488,8 +576,8 @@ export function AllFilesDataSection() {
                     elapsedMs: Math.max(1, Date.now() - startTs),
                   }
                 : r
-            )
-          );
+            ),
+          }));
           return [job.jobId];
         }
 
@@ -514,10 +602,10 @@ export function AllFilesDataSection() {
           return { subJobId, idx, item };
         });
 
-        setRows((prev) => {
-          const targetIdx = prev.findIndex((r) => r.jobId === job.jobId);
+        setTableState((prev) => {
+          const targetIdx = prev.rows.findIndex((r) => r.jobId === job.jobId);
           if (targetIdx === -1) return prev;
-          const baseRow = prev[targetIdx];
+          const baseRow = prev.rows[targetIdx];
           const expanded: ExtractTableRow[] = subJobs.map(({ subJobId, idx, item }) => ({
             ...baseRow,
             rowId: subJobId,
@@ -533,7 +621,11 @@ export function AllFilesDataSection() {
             status: 'extracting',
             uploadProgress: 100,
           }));
-          return [...prev.slice(0, targetIdx), ...expanded, ...prev.slice(targetIdx + 1)];
+          return {
+            ...prev,
+            totalUploadedCount: prev.totalUploadedCount + Math.max(0, subJobs.length - 1),
+            rows: [...prev.rows.slice(0, targetIdx), ...expanded, ...prev.rows.slice(targetIdx + 1)],
+          };
         });
 
         const settledIds: string[] = [];
@@ -556,8 +648,9 @@ export function AllFilesDataSection() {
         return settledIds;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Upload failed.';
-        setRows((prev) =>
-          prev.map((r) =>
+        setTableState((prev) => ({
+          ...prev,
+          rows: prev.rows.map((r) =>
             r.jobId === job.jobId
               ? {
                   ...r,
@@ -567,8 +660,8 @@ export function AllFilesDataSection() {
                   elapsedMs: Math.max(1, Date.now() - startTs),
                 }
               : r
-          )
-        );
+          ),
+        }));
         return [job.jobId];
       }
     },
@@ -827,7 +920,13 @@ export function AllFilesDataSection() {
       manuallyEdited: false,
     }));
 
-    setRows((prev) => [...prev, ...queuedRows].sort((a, b) => a.displayOrder - b.displayOrder));
+    setTableState((prev) =>
+      applyRowsUpdateWithDedup(
+        prev,
+        [...prev.rows, ...queuedRows].sort((a, b) => a.displayOrder - b.displayOrder),
+        queuedRows.length
+      )
+    );
 
     const submittedIds = new Set(prepared.jobs.map((j) => j.jobId));
     const settledIds: string[] = [];
@@ -950,8 +1049,11 @@ export function AllFilesDataSection() {
       nationality: editNationality,
     });
 
-    setRows((prev) =>
-      prev.map((r) => (r.rowId === editingRow.rowId ? updatedRow : r))
+    setTableState((prev) =>
+      applyRowsUpdateWithDedup(
+        prev,
+        prev.rows.map((r) => (r.rowId === editingRow.rowId ? updatedRow : r))
+      )
     );
     setEditingRow(null);
   };
@@ -972,7 +1074,16 @@ export function AllFilesDataSection() {
       (r) => r.rowId !== target.rowId && r.fileId && r.fileId === target.fileId
     );
 
-    setRows((prev) => prev.filter((r) => r.rowId !== target.rowId));
+    setTableState((prev) => {
+      const nextRows = prev.rows.filter((r) => r.rowId !== target.rowId);
+      if (nextRows.length === 0) {
+        return EMPTY_TABLE_STATE;
+      }
+      return {
+        ...prev,
+        rows: nextRows,
+      };
+    });
 
     if (target.fileId && target.accessToken && remainingWithSameFile.length === 0) {
       await extractApi.deleteFile(target.fileId, target.accessToken).catch(() => {});
@@ -982,21 +1093,22 @@ export function AllFilesDataSection() {
   const handleClearAll = async () => {
     const current = rowsRef.current;
     localFilesByJobIdRef.current.clear();
+    cleanedRemovedRowIdsRef.current.clear();
     sessionCacheRef.current.clear();
     clearPdfRenderCache();
     setSelectedMergeIds(new Set());
     setIntegrityWarning(null);
+    setTableState(EMPTY_TABLE_STATE);
+    setBatchStartedAt(null);
+    setBatchFinishedAt(null);
+    setSkippedNotices([]);
+    setBannerError(null);
     if (current.length === 0) return;
 
     const uniqueFiles = new Map<string, string>();
     for (const r of current) {
       if (r.fileId && r.accessToken) uniqueFiles.set(r.fileId, r.accessToken);
     }
-    setRows([]);
-    setBatchStartedAt(null);
-    setBatchFinishedAt(null);
-    setSkippedNotices([]);
-    setBannerError(null);
     await Promise.all(
       Array.from(uniqueFiles.entries()).map(([fId, tok]) =>
         extractApi.deleteFile(fId, tok).catch(() => {})
@@ -1018,18 +1130,10 @@ export function AllFilesDataSection() {
 
   const handleMergeSelectedRows = () => {
     if (selectedMergeIds.size < 2) return;
-    setRows((prev) => mergeExtractRows(prev, selectedMergeIds));
+    setTableState((prev) =>
+      applyRowsUpdateWithDedup(prev, mergeExtractRows(prev.rows, selectedMergeIds))
+    );
     setSelectedMergeIds(new Set());
-  };
-
-  const handleMergeIdGroup = (groupRowIds: string[]) => {
-    if (groupRowIds.length < 2) return;
-    setRows((prev) => mergeExtractRows(prev, new Set(groupRowIds)));
-    setSelectedMergeIds((prev) => {
-      const next = new Set(prev);
-      for (const id of groupRowIds) next.delete(id);
-      return next;
-    });
   };
 
   const handleCopyColumn = async (col: 'name' | 'idNumber' | 'nationality') => {
@@ -1422,6 +1526,51 @@ export function AllFilesDataSection() {
           )}
         </div>
 
+        {(tableState.totalUploadedCount > 0 || rows.length > 0) && (
+          <div
+            data-testid="extract-dedup-summary"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-700"
+          >
+            <span>
+              Total files uploaded:{' '}
+              <strong className="text-[#0A1832]">{dedupSummary.totalFilesUploaded}</strong>
+            </span>
+            <span className="text-slate-300" aria-hidden="true">
+              &middot;
+            </span>
+            <span>
+              Unique IDs:{' '}
+              <strong className="text-emerald-700">{dedupSummary.uniqueIdCount}</strong>
+            </span>
+            <span className="text-slate-300" aria-hidden="true">
+              &middot;
+            </span>
+            <span>
+              Duplicate IDs removed:{' '}
+              <strong
+                className={
+                  dedupSummary.duplicateIdsRemovedCount > 0 ? 'text-amber-800' : 'text-[#0A1832]'
+                }
+              >
+                {dedupSummary.duplicateIdsRemovedCount}
+              </strong>
+            </span>
+            <span className="text-slate-300" aria-hidden="true">
+              &middot;
+            </span>
+            <span className="min-w-0 break-all">
+              Repeated IDs:{' '}
+              {dedupSummary.repeatedIdValues.length > 0 ? (
+                <strong className="font-mono text-[#0A1832]">
+                  {dedupSummary.repeatedIdValues.join(', ')}
+                </strong>
+              ) : (
+                <span className="text-slate-500">None</span>
+              )}
+            </span>
+          </div>
+        )}
+
         <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
           <table className="w-full text-left border-collapse min-w-[820px]">
             <thead>
@@ -1500,9 +1649,6 @@ export function AllFilesDataSection() {
                     (row.status === 'uploading' || row.status === 'extracting') && row.startedAt
                       ? Math.max(0, tickNow - row.startedAt)
                       : row.elapsedMs;
-                  const normalizedIdKey = normalizeIdKeyForGrouping(row.idNumber);
-                  const isDuplicateId = Boolean(normalizedIdKey && duplicateIds.has(normalizedIdKey));
-                  const groupRowIds = normalizedIdKey ? documentGroups.get(normalizedIdKey) : undefined;
                   const statusInfo = getStatusLabel(row);
 
                   return (
@@ -1651,23 +1797,7 @@ export function AllFilesDataSection() {
                             )}
                           </div>
 
-                          {isDuplicateId && groupRowIds && (
-                            <div className="flex items-center gap-1 flex-wrap">
-                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                                <AlertTriangle className="w-2.5 h-2.5" />
-                                Same ID ({groupRowIds.length})
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleMergeIdGroup(groupRowIds)}
-                                className="text-[10px] font-bold text-amber-900 underline hover:text-[#0A1832] cursor-pointer"
-                              >
-                                Merge
-                              </button>
-                            </div>
-                          )}
-
-                          {row.mrzMismatch && (
+                          {row.idType === 'passport' && row.mrzMismatch && row.mrzDocumentNumber && (
                             <div className="flex items-center gap-1 flex-wrap">
                               <span
                                 className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800"

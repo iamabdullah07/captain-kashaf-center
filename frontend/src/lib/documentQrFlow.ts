@@ -8,6 +8,7 @@ import { EDITABLE_DOC_RULES, type EditableDocKind } from './fileCheck';
 import {
   dataUrlToUint8Array,
   embedQrIntoPdf,
+  formatQrPdfLabel,
   inspectPdfForEditing,
   type PdfInspectionResult,
   type PdfPlacement,
@@ -20,8 +21,11 @@ export function buildConvertedPdfName(originalName: string): string {
 }
 
 export function buildOutputPdfName(originalName: string): string {
-  const clean = originalName.replace(/\.(pdf|docx?|PDF|DOCX?)$/, '') || 'document';
-  return `${clean}-with-qr.pdf`;
+  if (!originalName) return 'document.pdf';
+  if (/\.pdf$/i.test(originalName)) {
+    return originalName;
+  }
+  return buildConvertedPdfName(originalName);
 }
 
 export interface DocumentFlowDeps {
@@ -133,7 +137,8 @@ export interface GenerateDocumentQrDeps {
     errorCorrection: QrErrorCorrection;
     fgColor: string;
     bgColor: string;
-    safeMargin: true;
+    safeMargin: boolean;
+    strictMargin?: boolean;
   }) => { pngDataUrl: string; verified: boolean };
   embedQr: typeof embedQrIntoPdf;
 }
@@ -153,7 +158,7 @@ export interface GeneratedDocumentPdf {
 /**
  * Generates a verified QR encoding the ORIGINAL uploaded file's short link (`originalRecord.shortUrl`)
  * and stamps it into a local copy of the PDF without performing any upload or short-ID reservation.
- * Always produces a crisp PNG with a safe quiet margin for pdf-lib embedding.
+ * Produces a crisp PNG with a safe quiet margin by default (or tight margin if safeMargin is false).
  */
 export async function generateDocumentWithOriginalQr(params: {
   workingPdfBytes: Uint8Array;
@@ -164,6 +169,7 @@ export async function generateDocumentWithOriginalQr(params: {
     errorCorrection?: QrErrorCorrection;
     fgColor?: string;
     bgColor?: string;
+    safeMargin?: boolean;
   };
   deps?: Partial<GenerateDocumentQrDeps>;
 }): Promise<GeneratedDocumentPdf> {
@@ -172,6 +178,7 @@ export async function generateDocumentWithOriginalQr(params: {
     ...DEFAULT_GENERATE_DEPS,
     ...deps,
   };
+  const safeMargin = qrStyle?.safeMargin ?? true;
 
   const verifiedQr = resolvedDeps.buildQr({
     shortUrl: originalRecord.shortUrl,
@@ -179,7 +186,8 @@ export async function generateDocumentWithOriginalQr(params: {
     errorCorrection: qrStyle?.errorCorrection ?? 'M',
     fgColor: qrStyle?.fgColor ?? '#0A1832',
     bgColor: qrStyle?.bgColor ?? '#FFFFFF',
-    safeMargin: true,
+    safeMargin,
+    strictMargin: true,
   });
 
   if (!verifiedQr.verified) {
@@ -187,10 +195,12 @@ export async function generateDocumentWithOriginalQr(params: {
   }
 
   const qrPngBytes = dataUrlToUint8Array(verifiedQr.pngDataUrl);
+  const labelText = formatQrPdfLabel(originalFilename);
   const outputPdfBytes = await resolvedDeps.embedQr({
     pdfBytes: workingPdfBytes,
     qrPngBytes,
     placements,
+    labelText: labelText || undefined,
   });
 
   return {

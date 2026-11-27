@@ -142,12 +142,47 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     const mrzMatch = normalizeExtractedDocument({
       name: 'Anna Maria Eriksson',
       passport_number: 'L898902C3',
+      mrz_line1: 'P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<',
       mrz_line2: 'L898902C36UTO7408122F1204159ZE184226B<<<<<10',
       nationality: 'UTO',
     });
     expect(mrzMatch.idNumber).toBe('L898902C3');
     expect(mrzMatch.mrzMismatch).toBeUndefined();
+    expect(mrzMatch.needsReview).toBeUndefined();
     expect(extractMrzDocumentNumber({ mrz_line2: 'L898902C36UTO7408122F1204159ZE184226B<<<<<10' })).toBe('L898902C3');
+
+    // Unverified/hallucinated mrz_document_number without valid MRZ lines or with bad check digit is ignored (no false warning or Review)
+    const fakeMrzOnly = normalizeExtractedDocument({
+      name: 'OMAR FAROOQ',
+      passport_number: 'A1B2C3D4E',
+      mrz_document_number: '131349956',
+      nationality: 'Saudi Arabia',
+    });
+    expect(fakeMrzOnly.mrzMismatch).toBeUndefined();
+    expect(fakeMrzOnly.mrzDocumentNumber).toBeUndefined();
+    expect(fakeMrzOnly.needsReview).toBeUndefined();
+
+    const badCheckDigitMrz = normalizeExtractedDocument({
+      name: 'AHMED ALI KHAN',
+      passport_number: 'P98765432',
+      mrz_line1: 'P<PAKAHMED<<ALI<KHAN<<<<<<<<<<<<<<<<<<<<<<<<',
+      mrz_line2: '1313499569PAK8501011M2801015<<<<<<<<<<<<<<02', // wrong check digit for 131349956
+      nationality: 'Pakistan',
+    });
+    expect(badCheckDigitMrz.mrzMismatch).toBeUndefined();
+    expect(badCheckDigitMrz.needsReview).toBeUndefined();
+
+    // Iqama / National ID cards never show MRZ mismatch warnings
+    const iqamaWithStrayMrz = normalizeExtractedDocument({
+      name: 'FATIMA AHMED',
+      iqama_number: '2456789012',
+      mrz_line1: 'P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<',
+      mrz_line2: 'L898902C36UTO7408122F1204159ZE184226B<<<<<10',
+      nationality: 'Egypt',
+    });
+    expect(iqamaWithStrayMrz.idType).toBe('iqama');
+    expect(iqamaWithStrayMrz.mrzMismatch).toBeUndefined();
+    expect(iqamaWithStrayMrz.needsReview).toBeUndefined();
 
     // Empty / missing fields return "" (never null or guessed)
     const emptyDoc = normalizeExtractedDocument({ name: '', passport_number: '', nationality: '' });

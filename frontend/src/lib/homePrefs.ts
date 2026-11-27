@@ -185,10 +185,10 @@ export const DEFAULT_QR_PLACEMENT_PREFS: QrPlacementPrefs = {
 
 /** Allowed ranges for each numeric field */
 const QR_FRAC_RANGES = {
-  xFrac: { min: 0, max: 0.96 },
-  yFrac: { min: 0, max: 0.96 },
-  wFrac: { min: 0.04, max: 0.85 },
-  hFrac: { min: 0.02, max: 0.85 },
+  xFrac: { min: 0, max: 0.998 },
+  yFrac: { min: 0, max: 0.998 },
+  wFrac: { min: 0.002, max: 0.85 },
+  hFrac: { min: 0.002, max: 0.85 },
   refPt: { min: 50, max: 50000 },
 } as const;
 

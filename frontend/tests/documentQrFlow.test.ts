@@ -4,6 +4,7 @@ import jsQR from 'jsqr';
 import { PDFDocument, PDFName, PDFNumber, PDFRawStream } from 'pdf-lib';
 import type { CreatedQrRecord } from '../src/lib/api';
 import {
+  buildOutputPdfName,
   generateDocumentWithOriginalQr,
   prepareDocumentForEditor,
 } from '../src/lib/documentQrFlow';
@@ -174,7 +175,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
     expect(decodedInPdf).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/A7k2Orig');
     expect(generated.shortUrl).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/A7k2Orig');
-    expect(generated.outputFilename).toBe('report-with-qr.pdf');
+    expect(generated.outputFilename).toBe('report.pdf');
 
     // The file stored at the original short link must have exact same bytes as uploaded file (0 QR images)
     const storedBytes = storedFiles.get('A7k2Orig');
@@ -265,11 +266,61 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
 
     // Generate makes no upload request
     expect(uploadSpy).toHaveBeenCalledTimes(1);
-    expect(generated.outputFilename).toBe('letter-with-qr.pdf');
+    expect(generated.outputFilename).toBe('letter.pdf');
 
     // Embedded QR points directly to the stored converted PDF short link
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
     expect(decodedInPdf).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/ConvPdf9');
     expect(await countPdfImages(generated.outputPdfBytes)).toBe(1);
+  });
+
+  it('preserves exact download filenames (no with-qr suffix) and forwards safeMargin=false with strictMargin', async () => {
+    expect(buildOutputPdfName('$RA1IY0T.pdf')).toBe('$RA1IY0T.pdf');
+    expect(buildOutputPdfName('$RA1IY0T-with-qr.pdf')).toBe('$RA1IY0T-with-qr.pdf');
+    expect(buildOutputPdfName('سائق محمد - ABC 123.pdf')).toBe('سائق محمد - ABC 123.pdf');
+    expect(buildOutputPdfName('REPORT.PDF')).toBe('REPORT.PDF');
+    expect(buildOutputPdfName('driver-form.docx')).toBe('driver-form.pdf');
+
+    const pdfBytes = await makeCleanPdfBytes('Waybill');
+    const inspection = await inspectPdfForEditing(pdfBytes);
+    const p1 = createDefaultPage1Placement(inspection.pages[0], 'qr-exact-1');
+
+    const seenBuildArgs: Array<{ safeMargin: boolean; strictMargin?: boolean }> = [];
+    const seenLabels: Array<string | undefined> = [];
+
+    const record: CreatedQrRecord = {
+      id: 'ExactId1',
+      type: 'document',
+      shortUrl: 'https://captain-kashaf-center.worker-hub.workers.dev/f/ExactId1',
+      deleteToken: 'del-1',
+      originalName: '$RA1IY0T - سائق محمد.pdf',
+      sizeBytes: pdfBytes.byteLength,
+      createdAt: Date.now(),
+    };
+
+    const result = await generateDocumentWithOriginalQr({
+      workingPdfBytes: pdfBytes,
+      originalRecord: record,
+      originalFilename: '$RA1IY0T - سائق محمد.pdf',
+      placements: [p1],
+      qrStyle: { safeMargin: false },
+      deps: {
+        buildQr: (params) => {
+          seenBuildArgs.push({
+            safeMargin: params.safeMargin,
+            strictMargin: params.strictMargin,
+          });
+          return nodeBuildVerifiedQr(params);
+        },
+        embedQr: async (params) => {
+          seenLabels.push(params.labelText);
+          return params.pdfBytes;
+        },
+      },
+    });
+
+    expect(result.outputFilename).toBe('$RA1IY0T - سائق محمد.pdf');
+    expect(seenBuildArgs).toEqual([{ safeMargin: false, strictMargin: true }]);
+    expect(seenLabels).toEqual(['$RA1IY0T - سائق محمد']);
   });
 });

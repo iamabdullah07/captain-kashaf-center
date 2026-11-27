@@ -340,24 +340,24 @@ export function applyManualEditNormalization(
   if (natNorm.warning) {
     warnings.push(natNorm.warning);
   }
-  if (row.mrzMismatch && row.mrzDocumentNumber && idNorm.idNumber) {
-    const mrzCmp = normalizeIdKeyForGrouping(row.mrzDocumentNumber);
-    const idCmp = normalizeIdKeyForGrouping(idNorm.idNumber);
-    if (mrzCmp && idCmp && mrzCmp !== idCmp) {
-      warnings.push(`Printed ID (${idNorm.idNumber}) disagrees with MRZ (${row.mrzDocumentNumber})`);
-    }
-  }
-
   const keepMrzMismatch = Boolean(
-    row.mrzMismatch &&
+    cleanType === 'passport' &&
+      row.mrzMismatch &&
       row.mrzDocumentNumber &&
       idNorm.idNumber &&
       normalizeIdKeyForGrouping(row.mrzDocumentNumber) !== normalizeIdKeyForGrouping(idNorm.idNumber)
   );
+  if (keepMrzMismatch && row.mrzDocumentNumber) {
+    warnings.push(`Printed ID (${idNorm.idNumber}) disagrees with MRZ (${row.mrzDocumentNumber})`);
+  }
 
   const unclearFields = Array.from(unclearSet);
   const needsReview = Boolean(
-    natNorm.unknownNationality || !idNorm.integrityOk || keepMrzMismatch || warnings.length > 0
+    unclearFields.length > 0 ||
+      natNorm.unknownNationality ||
+      !idNorm.integrityOk ||
+      keepMrzMismatch ||
+      warnings.length > 0
   );
 
   return {
@@ -427,6 +427,95 @@ export function findDuplicateIdNumbers(
     if (count > 1) duplicates.add(idVal);
   }
   return duplicates;
+}
+
+export interface DuplicateIdRemoval {
+  rowId: string;
+  jobId: string;
+  fileId: string | null;
+  accessToken: string | null;
+  idKey: string;
+  idDisplay: string;
+  fileName: string;
+}
+
+/**
+ * Keeps only the first row (by ascending displayOrder) for each non-empty normalized ID
+ * and removes subsequent repeated rows. Rows without an ID yet are always preserved.
+ */
+export function deduplicateRowsById(rows: ReadonlyArray<ExtractTableRow>): {
+  keptRows: ExtractTableRow[];
+  removedDuplicates: DuplicateIdRemoval[];
+} {
+  const ordered = [...rows].sort((a, b) => a.displayOrder - b.displayOrder);
+  const seenIds = new Map<string, string>();
+  const keptRows: ExtractTableRow[] = [];
+  const removedDuplicates: DuplicateIdRemoval[] = [];
+
+  for (const row of ordered) {
+    const idKey = normalizeIdKeyForGrouping(row.idNumber);
+    if (!idKey) {
+      keptRows.push(row);
+      continue;
+    }
+
+    const existingDisplay = seenIds.get(idKey);
+    if (!existingDisplay) {
+      const displayVal = (row.idNumber ?? '').trim() || idKey;
+      seenIds.set(idKey, displayVal);
+      keptRows.push(row);
+    } else {
+      removedDuplicates.push({
+        rowId: row.rowId,
+        jobId: row.jobId,
+        fileId: row.fileId,
+        accessToken: row.accessToken,
+        idKey,
+        idDisplay: existingDisplay,
+        fileName: row.fileName,
+      });
+    }
+  }
+
+  return { keptRows, removedDuplicates };
+}
+
+export interface ExtractDedupSummary {
+  totalFilesUploaded: number;
+  uniqueIdCount: number;
+  duplicateIdsRemovedCount: number;
+  repeatedIdValues: string[];
+}
+
+export function buildExtractDedupSummary(params: {
+  rows: ReadonlyArray<Pick<ExtractTableRow, 'idNumber'>>;
+  totalUploadedCount: number;
+  removedDuplicates: ReadonlyArray<Pick<DuplicateIdRemoval, 'idKey' | 'idDisplay'>>;
+}): ExtractDedupSummary {
+  const uniqueKeys = new Set<string>();
+  for (const row of params.rows) {
+    const key = normalizeIdKeyForGrouping(row.idNumber);
+    if (key) uniqueKeys.add(key);
+  }
+
+  const repeatedValues: string[] = [];
+  const seenRepeatedKeys = new Set<string>();
+  for (const dup of params.removedDuplicates) {
+    if (!seenRepeatedKeys.has(dup.idKey)) {
+      seenRepeatedKeys.add(dup.idKey);
+      repeatedValues.push(dup.idDisplay);
+    }
+  }
+
+  return {
+    totalFilesUploaded: Math.max(
+      params.totalUploadedCount,
+      params.rows.length + params.removedDuplicates.length
+    ),
+    uniqueIdCount: uniqueKeys.size,
+    duplicateIdsRemovedCount: params.removedDuplicates.length,
+    repeatedIdValues: repeatedValues,
+  };
 }
 
 export function getShortModelBadge(modelId: string | null): string {

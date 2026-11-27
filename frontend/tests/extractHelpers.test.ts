@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyManualEditNormalization,
+  buildExtractDedupSummary,
+  deduplicateRowsById,
   findDuplicateIdNumbers,
   formatCellCopyValue,
   formatColumnCopyText,
@@ -219,5 +221,121 @@ describe('Phase 2-4 Frontend Extract Helpers & Validation', () => {
     });
     expect(usSaved.nationality).toBe('USA');
     expect(formatRowCopyText(usSaved)).toBe('Jane Doe\tAB123456\tUSA');
+  });
+
+  it('keeps only the first row per ID by displayOrder, removes repeated rows, and builds dedup summary', () => {
+    const makeRow = (order: number, fileName: string, idNumber: string | null): ExtractTableRow => ({
+      rowId: `row-${order}`,
+      jobId: `job-${order}`,
+      displayOrder: order,
+      parentFileId: `pf-${order}`,
+      parentFileName: fileName,
+      archivePath: null,
+      contentSha256: `sha-${order}`,
+      fileId: `f-${order}`,
+      accessToken: `tok-${order}`,
+      fileName,
+      mimeType: 'image/jpeg',
+      sizeBytes: 1000,
+      kind: 'image',
+      pageNumber: null,
+      thumbnailUrl: null,
+      status: idNumber === null ? 'extracting' : 'done',
+      uploadProgress: 100,
+      name: `Person ${order}`,
+      idNumber,
+      idType: 'passport',
+      nationality: 'Pakistan',
+      confidence: 0.95,
+      modelUsed: 'gemini-3.6-flash',
+      triedModels: ['gemini-3.6-flash'],
+      errorMessage: null,
+      startedAt: null,
+      elapsedMs: 100,
+      manuallyEdited: false,
+    });
+
+    // Out-of-order array still keeps lowest displayOrder row for each ID
+    const rows = [
+      makeRow(3, 'dup1.jpg', 'A1B2C3D4E'),
+      makeRow(1, 'first.jpg', 'A1B2C3D4E'),
+      makeRow(2, 'second.jpg', 'P98765432'),
+      makeRow(4, 'dup2.jpg', 'P-98765432'),
+      makeRow(5, 'dup3.jpg', 'A1B2C3D4E'),
+      makeRow(6, 'pending.jpg', null),
+      makeRow(7, 'empty.jpg', ''),
+    ];
+
+    const { keptRows, removedDuplicates } = deduplicateRowsById(rows);
+    expect(keptRows.map((r) => r.fileName)).toEqual([
+      'first.jpg',
+      'second.jpg',
+      'pending.jpg',
+      'empty.jpg',
+    ]);
+    expect(removedDuplicates.map((d) => d.fileName)).toEqual(['dup1.jpg', 'dup2.jpg', 'dup3.jpg']);
+
+    const summary = buildExtractDedupSummary({
+      rows: keptRows,
+      totalUploadedCount: 7,
+      removedDuplicates,
+    });
+    expect(summary).toEqual({
+      totalFilesUploaded: 7,
+      uniqueIdCount: 2,
+      duplicateIdsRemovedCount: 3,
+      repeatedIdValues: ['A1B2C3D4E', 'P98765432'],
+    });
+  });
+
+  it('restricts mrzMismatch to passport rows and keeps needsReview for unclear fields', () => {
+    const iqamaRow: ExtractTableRow = {
+      rowId: 'iqama-1',
+      jobId: 'job-iqama-1',
+      displayOrder: 1,
+      parentFileId: 'pf-iqama-1',
+      parentFileName: 'iqama.jpg',
+      archivePath: null,
+      contentSha256: 'sha-1',
+      fileId: 'f-1',
+      accessToken: 'tok-1',
+      fileName: 'iqama.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 1000,
+      kind: 'image',
+      pageNumber: null,
+      thumbnailUrl: null,
+      status: 'done',
+      uploadProgress: 100,
+      name: 'Omar Farooq',
+      idNumber: '2456789012',
+      idType: 'iqama',
+      nationality: 'Pakistan',
+      mrzDocumentNumber: '131349956',
+      mrzMismatch: true,
+      unclearFields: [],
+      confidence: 0.95,
+      modelUsed: 'gemini-3.6-flash',
+      triedModels: ['gemini-3.6-flash'],
+      errorMessage: null,
+      startedAt: null,
+      elapsedMs: 100,
+      manuallyEdited: false,
+    };
+
+    const editedIqama = applyManualEditNormalization(iqamaRow, {
+      name: 'Omar Farooq',
+      idNumber: '2456789012',
+      idType: 'iqama',
+      nationality: 'Pakistan',
+    });
+    expect(editedIqama.mrzMismatch).toBe(false);
+    expect(editedIqama.needsReview).toBe(false);
+
+    const unclearPassport = applyManualEditNormalization(
+      { ...iqamaRow, idType: 'passport', unclearFields: ['name'] },
+      { name: 'Omar', idNumber: 'P98765432', idType: 'passport', nationality: 'Pakistan' }
+    );
+    expect(unclearPassport.needsReview).toBe(true);
   });
 });

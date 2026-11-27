@@ -465,4 +465,39 @@ describe('Extract Queue Reliability, Job ID Isolation, Retries, Caching & Stress
       unknownNationality: true,
     });
   });
+
+  it('recomputes mrzMismatch and needsReview cleanly during manual row merge', () => {
+    const passportRow: ExtractTableRow = {
+      ...makeQueuedRow(1, 'passport.jpg'),
+      status: 'done',
+      name: 'Ali Khan',
+      idNumber: 'P98765432',
+      idType: 'passport',
+      nationality: '',
+      mrzDocumentNumber: 'P98765432',
+      mrzMismatch: false,
+      needsReview: false,
+    };
+    const staleMismatchedIdRow: ExtractTableRow = {
+      ...makeQueuedRow(2, 'id.jpg'),
+      status: 'done',
+      name: 'Ali Khan',
+      idNumber: '',
+      idType: 'national_id',
+      nationality: 'Pakistan',
+      mrzDocumentNumber: '131349956',
+      mrzMismatch: true,
+      needsReview: true,
+    };
+
+    const merged = mergeExtractRows(
+      [passportRow, staleMismatchedIdRow],
+      new Set(['job-uuid-1', 'job-uuid-2'])
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].idType).toBe('passport');
+    expect(merged[0].idNumber).toBe('P98765432');
+    expect(merged[0].mrzMismatch).toBe(false);
+    expect(merged[0].needsReview).toBe(false);
+  });
 });

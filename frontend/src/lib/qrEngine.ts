@@ -308,6 +308,7 @@ export function generateVerifiedQr(params: {
   fgColor: string;
   bgColor: string;
   safeMargin: boolean;
+  strictMargin?: boolean;
 }): GeneratedQrAssets {
   const contrast = evaluateQrContrast(params.fgColor, params.bgColor);
   if (contrast.isBlocked) {
@@ -321,12 +322,12 @@ export function generateVerifiedQr(params: {
   for (let i = startIdx; i < eclOrder.length; i++) {
     attempts.push({ ecl: eclOrder[i], margin: params.safeMargin });
   }
-  if (!params.safeMargin) {
+  if (!params.safeMargin && !params.strictMargin) {
     attempts.push({ ecl: 'H', margin: true });
   }
   // If higher ECL overflows QR capacity for long text, allow falling back to lower ECL
   for (let i = startIdx - 1; i >= 0; i--) {
-    attempts.push({ ecl: eclOrder[i], margin: true });
+    attempts.push({ ecl: eclOrder[i], margin: params.strictMargin ? params.safeMargin : true });
   }
 
   let chosen: { ecl: QrErrorCorrection; margin: boolean } | null = null;
@@ -351,6 +352,7 @@ export function generateVerifiedQr(params: {
       quietZoneModules: qz,
       fgColor: params.fgColor,
       bgColor: params.bgColor,
+      tightTransparent: !attempt.margin && Boolean(params.strictMargin),
     });
 
     if (!chosen) {
@@ -365,10 +367,28 @@ export function generateVerifiedQr(params: {
               quietZoneModules: qz,
               fgColor: params.fgColor,
               bgColor: params.bgColor,
+              tightTransparent: !attempt.margin && Boolean(params.strictMargin),
             });
     }
 
-    if (verifyCanvasWithJsQr(checkCanvas, params.shortUrl)) {
+    const directOk = verifyCanvasWithJsQr(checkCanvas, params.shortUrl);
+    const paddedLightOk =
+      !directOk && !attempt.margin && params.strictMargin
+        ? verifyTransparentBufferOnLightBg(
+            buildQrPixelBuffer({
+              matrix,
+              targetSizePx: checkSize,
+              quietZoneModules: 0,
+              fgColor: params.fgColor,
+              bgColor: params.bgColor,
+              tightTransparent: true,
+            }),
+            params.shortUrl,
+            24
+          )
+        : false;
+
+    if (directOk || paddedLightOk) {
       chosen = attempt;
       chosenMatrix = matrix;
       chosenCanvas =
@@ -380,6 +400,7 @@ export function generateVerifiedQr(params: {
               quietZoneModules: qz,
               fgColor: params.fgColor,
               bgColor: params.bgColor,
+              tightTransparent: !attempt.margin && Boolean(params.strictMargin),
             });
       verified = true;
       break;

@@ -67,11 +67,12 @@ export function DocumentQrEditor() {
   const [pendingAutoOpenPdf, setPendingAutoOpenPdf] = useState<File | null>(null);
 
   // Final generated state
+  const [safeMargin, setSafeMargin] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [generatedQrDataUrl, setGeneratedQrDataUrl] = useState<string | null>(null);
   const [savedPdfReady, setSavedPdfReady] = useState(false);
   const [finalPdfUrl, setFinalPdfUrl] = useState<string | null>(null);
-  const [finalPdfFilename, setFinalPdfFilename] = useState('document-with-qr.pdf');
+  const [finalPdfFilename, setFinalPdfFilename] = useState('document.pdf');
   const [deletingOriginal, setDeletingOriginal] = useState(false);
   const [deletedMessage, setDeletedMessage] = useState<string | null>(null);
 
@@ -162,7 +163,8 @@ export function DocumentQrEditor() {
           errorCorrection: 'M',
           fgColor: '#0A1832',
           bgColor: '#FFFFFF',
-          safeMargin: true,
+          safeMargin,
+          strictMargin: true,
         });
 
         // Pass a copy (.slice()) because pdf.js transfers the ArrayBuffer to its worker thread
@@ -209,8 +211,27 @@ export function DocumentQrEditor() {
         }
       }
     },
-    [wordToPdfEnabled]
+    [safeMargin, wordToPdfEnabled]
   );
+
+  // Re-render editor preview QR whenever the safe quiet margin checkbox changes
+  useEffect(() => {
+    if (!originalRecord || deletedMessage) return;
+    try {
+      const updated = generateVerifiedQr({
+        shortUrl: originalRecord.shortUrl,
+        sizePx: 1000,
+        errorCorrection: 'M',
+        fgColor: '#0A1832',
+        bgColor: '#FFFFFF',
+        safeMargin,
+        strictMargin: true,
+      });
+      setGeneratedQrDataUrl(updated.pngDataUrl);
+    } catch {
+      // Keep current preview if regeneration fails
+    }
+  }, [originalRecord, safeMargin, deletedMessage]);
 
   const handleFilePicked = async (file: File | undefined) => {
     if (!file) return;
@@ -277,6 +298,7 @@ export function DocumentQrEditor() {
         originalRecord,
         originalFilename: selectedFile.name,
         placements,
+        qrStyle: { safeMargin },
       });
 
       const outBuffer = new ArrayBuffer(generated.outputPdfBytes.byteLength);
@@ -468,6 +490,26 @@ export function DocumentQrEditor() {
             </div>
           </div>
 
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={safeMargin}
+                onChange={(e) => setSafeMargin(e.target.checked)}
+                className="w-4 h-4 accent-[#D9A441] rounded shrink-0"
+              />
+              <span>Add a safe quiet margin (recommended for printing and scanning)</span>
+            </label>
+            {!safeMargin && (
+              <div className="flex items-center gap-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#D9A441]" />
+                <span>
+                  Disabling the quiet margin can make some phone cameras struggle to detect the QR code.
+                </span>
+              </div>
+            )}
+          </div>
+
           {preparing && (
             <div className="space-y-1.5">
               <div className="flex justify-between text-xs font-semibold text-[#0A1832]">
@@ -528,7 +570,10 @@ export function DocumentQrEditor() {
         inspection={inspection!}
         qrPngDataUrl={generatedQrDataUrl}
         documentName={selectedFile?.name || 'Place the QR on your PDF'}
+        sourceFileName={selectedFile?.name}
         sourceKindLabel={sourceKind === 'word' ? 'Converted from Word' : null}
+        safeMargin={safeMargin}
+        onSafeMarginChange={setSafeMargin}
         downloading={generating}
         downloadSuccess={savedPdfReady}
         downloadError={error}

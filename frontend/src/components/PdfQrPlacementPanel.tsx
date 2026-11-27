@@ -40,9 +40,11 @@ import {
   copyPlacementToAllDocumentPages,
   createDefaultPage1Placement,
   createPlacementFromPrefs,
+  formatQrPdfLabel,
   getPlacementPrintCm,
   getQrWidthPctBounds,
   PT_PER_CM,
+  SMALL_QR_WARNING_CM,
   toggleQrOnPage,
   type PdfInspectionResult,
   type PdfPlacement,
@@ -56,8 +58,11 @@ interface PdfQrPlacementPanelProps {
   inspection: PdfInspectionResult;
   qrPngDataUrl: string | null;
   documentName?: string;
+  sourceFileName?: string;
   sourceKindLabel?: string | null;
   stepNumber?: number;
+  safeMargin?: boolean;
+  onSafeMarginChange?: (next: boolean) => void;
   isGeneratingQr?: boolean;
   downloading?: boolean;
   downloadSuccess?: boolean;
@@ -78,8 +83,11 @@ export function PdfQrPlacementPanel({
   inspection,
   qrPngDataUrl,
   documentName,
+  sourceFileName,
   sourceKindLabel,
   stepNumber,
+  safeMargin,
+  onSafeMarginChange,
   isGeneratingQr = false,
   downloading = false,
   downloadSuccess = false,
@@ -102,8 +110,14 @@ export function PdfQrPlacementPanel({
       : [];
   });
   const [selectedPlacementId, setSelectedPlacementId] = useState<string | null>(null);
-  const [liveCmOverride, setLiveCmOverride] = useState<{ id: string; cm: number } | null>(null);
+  const [liveSizeOverride, setLiveSizeOverride] = useState<{
+    id: string;
+    cm: number;
+    pct: number;
+  } | null>(null);
   const [isDarkRegion, setIsDarkRegion] = useState(false);
+  const [showPreviewBorder, setShowPreviewBorder] = useState(true);
+  const qrLabelText = useMemo(() => formatQrPdfLabel(sourceFileName), [sourceFileName]);
 
   // Saved "Copy to all pages" pre-selected offer (never applied silently)
   const [copyAllOfferVisible, setCopyAllOfferVisible] = useState<boolean>(() => {
@@ -142,7 +156,7 @@ export function PdfQrPlacementPanel({
     lastSourcePageIndexRef.current = 0;
     setPlacements([initial]);
     setSelectedPlacementId(initial.id);
-    setLiveCmOverride(null);
+    setLiveSizeOverride(null);
     setIsDarkRegion(false);
     setConfirmingReset(false);
     setCopyPageInput(inspection.pageCount > 1 ? '2' : '1');
@@ -233,7 +247,7 @@ export function PdfQrPlacementPanel({
 
   const handleUpdatePlacement = useCallback(
     (id: string, next: Pick<PdfPlacement, 'x' | 'y' | 'w' | 'h'>) => {
-      setLiveCmOverride(null);
+      setLiveSizeOverride(null);
       setPlacements((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item;
@@ -253,7 +267,7 @@ export function PdfQrPlacementPanel({
     if (safeIdx === currentPageIndex) return;
     pageCanvasRef.current = null;
     setIsDarkRegion(false);
-    setLiveCmOverride(null);
+    setLiveSizeOverride(null);
     setConfirmingReset(false);
     setCurrentPageIndex(safeIdx);
     const onTarget = placements.find((p) => p.pageIndex === safeIdx);
@@ -289,7 +303,7 @@ export function PdfQrPlacementPanel({
     setPlacements(next);
     if (hasQrOnCurrentPage) {
       setIsDarkRegion(false);
-      setLiveCmOverride(null);
+      setLiveSizeOverride(null);
       if (next.length > 0 && !next.some((p) => p.id === selectedPlacementId)) {
         setSelectedPlacementId(next[0].id);
       }
@@ -356,7 +370,7 @@ export function PdfQrPlacementPanel({
     const remaining = placements.filter((p) => p.pageIndex !== currentPageIndex);
     setPlacements(remaining);
     setIsDarkRegion(false);
-    setLiveCmOverride(null);
+    setLiveSizeOverride(null);
     setSelectedPlacementId(remaining[0]?.id ?? null);
   };
 
@@ -372,7 +386,7 @@ export function PdfQrPlacementPanel({
     clearQrPlacementPrefs();
     setConfirmingReset(false);
     setCopyAllOfferVisible(false);
-    setLiveCmOverride(null);
+    setLiveSizeOverride(null);
 
     if (!currentPageGeom) return;
     const fresh = createDefaultPage1Placement(
@@ -419,16 +433,30 @@ export function PdfQrPlacementPanel({
   );
 
   const sliderValuePct = activeOnCurrentPage
-    ? Math.max(minPct, Math.min(maxPct, Math.round(activeOnCurrentPage.w * 100)))
+    ? Math.max(
+        minPct,
+        Math.min(maxPct, Number((activeOnCurrentPage.w * 100).toFixed(1)))
+      )
     : Math.max(minPct, Math.min(maxPct, 18));
+
+  const displayPct = useMemo(() => {
+    if (!activeOnCurrentPage) return null;
+    const rawPct =
+      liveSizeOverride && liveSizeOverride.id === activeOnCurrentPage.id
+        ? liveSizeOverride.pct
+        : activeOnCurrentPage.w * 100;
+    return rawPct < 10 ? Number(rawPct.toFixed(1)) : Math.round(rawPct);
+  }, [activeOnCurrentPage, liveSizeOverride]);
 
   const sizeDisplayCm = useMemo(() => {
     if (!activeOnCurrentPage) return null;
-    if (liveCmOverride && liveCmOverride.id === activeOnCurrentPage.id) {
-      return liveCmOverride.cm;
+    if (liveSizeOverride && liveSizeOverride.id === activeOnCurrentPage.id) {
+      return liveSizeOverride.cm;
     }
     return getPlacementPrintCm(activeOnCurrentPage, currentPageGeom).widthCm;
-  }, [activeOnCurrentPage, liveCmOverride, currentPageGeom]);
+  }, [activeOnCurrentPage, liveSizeOverride, currentPageGeom]);
+
+  const isVerySmallQr = sizeDisplayCm !== null && sizeDisplayCm < SMALL_QR_WARNING_CM;
 
   const handleSliderChange = (nextPct: number) => {
     if (!activeOnCurrentPage || !currentPageGeom) return;
@@ -599,18 +627,20 @@ export function PdfQrPlacementPanel({
               fitContainerWidth={true}
               maxBaseWidthPx={560}
               showPageLabel={false}
+              showBorder={showPreviewBorder}
               placements={currentPagePlacements}
               selectedPlacementId={activeOnCurrentPage?.id ?? null}
               generatedQrDataUrl={qrPngDataUrl}
+              qrLabelText={qrLabelText}
               disabled={downloading}
               onSelectPlacement={setSelectedPlacementId}
               onUpdatePlacement={handleUpdatePlacement}
               onLiveSizeChange={(id, liveWidthPx, pageCssWidth) => {
                 if (pageCssWidth <= 0) return;
-                const cm = Number(
-                  (((liveWidthPx / pageCssWidth) * currentPageGeom.displayedWidthPt) / PT_PER_CM).toFixed(1)
-                );
-                setLiveCmOverride({ id, cm });
+                const frac = liveWidthPx / pageCssWidth;
+                const cm = Number(((frac * currentPageGeom.displayedWidthPt) / PT_PER_CM).toFixed(1));
+                const pct = Number((frac * 100).toFixed(1));
+                setLiveSizeOverride({ id, cm, pct });
               }}
               onCanvasReady={handleCanvasReady}
             />
@@ -716,7 +746,9 @@ export function PdfQrPlacementPanel({
                 QR size on the page
               </label>
               <span className="font-mono text-[11px] font-bold text-[#0A1832]">
-                {sizeDisplayCm !== null ? `${sizeDisplayCm.toFixed(1)} cm · ${sliderValuePct}%` : 'Off'}
+                {sizeDisplayCm !== null && displayPct !== null
+                  ? `${sizeDisplayCm.toFixed(1)} cm · ${displayPct}%`
+                  : 'Off'}
               </span>
             </div>
 
@@ -725,13 +757,25 @@ export function PdfQrPlacementPanel({
               type="range"
               min={minPct}
               max={maxPct}
-              step={1}
+              step={0.1}
               disabled={!hasQrOnCurrentPage}
               value={sliderValuePct}
               onInput={(e) => handleSliderChange(Number((e.target as HTMLInputElement).value))}
               onChange={(e) => handleSliderChange(Number(e.target.value))}
               className="w-full h-2 accent-[#D9A441] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed touch-pan-y"
             />
+
+            {isVerySmallQr && (
+              <div
+                role="status"
+                className="flex items-start gap-1.5 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 text-[10px] text-amber-900 leading-snug"
+              >
+                <AlertTriangle className="w-3 h-3 text-[#D9A441] shrink-0 mt-0.5" />
+                <span>
+                  Very small QR (under {SMALL_QR_WARNING_CM.toFixed(1)} cm) may be harder for some phone cameras to scan.
+                </span>
+              </div>
+            )}
 
             {!confirmingReset ? (
               <button
@@ -763,6 +807,40 @@ export function PdfQrPlacementPanel({
                     Cancel
                   </button>
                 </div>
+              </div>
+            )}
+
+            <div className="pt-1.5 border-t border-slate-200/70">
+              <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer select-none leading-snug">
+                <input
+                  type="checkbox"
+                  checked={showPreviewBorder}
+                  onChange={(e) => setShowPreviewBorder(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-[#D9A441] rounded shrink-0"
+                />
+                <span>Show yellow border &amp; handle in preview</span>
+              </label>
+            </div>
+
+            {typeof safeMargin === 'boolean' && onSafeMarginChange && (
+              <div className="pt-1.5 border-t border-slate-200/70 space-y-1.5">
+                <label className="flex items-start gap-2 text-[11px] text-slate-700 cursor-pointer select-none leading-snug">
+                  <input
+                    type="checkbox"
+                    checked={safeMargin}
+                    onChange={(e) => onSafeMarginChange(e.target.checked)}
+                    className="w-3.5 h-3.5 mt-0.5 accent-[#D9A441] rounded shrink-0"
+                  />
+                  <span>Add a safe quiet margin (recommended for printing and scanning)</span>
+                </label>
+                {!safeMargin && (
+                  <div className="flex items-start gap-1.5 text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 leading-snug">
+                    <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-[#D9A441]" />
+                    <span>
+                      Disabling the quiet margin can make some phone cameras struggle to detect the QR code.
+                    </span>
+                  </div>
+                )}
               </div>
             )}
           </div>

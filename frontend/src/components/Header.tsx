@@ -7,7 +7,7 @@ export function Header() {
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
         <Link to="/" className="flex items-center gap-3 group">
           <img
-            src="./logo.png"
+            src="./logo-ck.png"
             alt="Captain Kashaf Center Logo"
             className="h-9 w-auto object-contain transition-transform group-hover:scale-105"
           />
