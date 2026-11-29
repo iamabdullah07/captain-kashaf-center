@@ -553,23 +553,67 @@ export function getQuotaTubeTone(
   if (status === 'cooldown' || status === 'exhausted' || status === 'none' || remainingPct <= 20) {
     return {
       tone: 'red',
-      barClass: 'bg-rose-500',
-      textClass: 'text-rose-700',
-      badgeClass: 'bg-rose-50 border-rose-200 text-rose-700',
+      barClass: 'bg-rose-500 dark:bg-rose-400',
+      textClass: 'text-rose-700 dark:text-rose-300',
+      badgeClass:
+        'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-500/15 dark:border-rose-500/30 dark:text-rose-300',
     };
   }
   if (remainingPct <= 50) {
     return {
       tone: 'yellow',
-      barClass: 'bg-amber-400',
-      textClass: 'text-amber-800',
-      badgeClass: 'bg-amber-50 border-amber-200 text-amber-800',
+      barClass: 'bg-amber-400 dark:bg-amber-400',
+      textClass: 'text-amber-800 dark:text-amber-300',
+      badgeClass:
+        'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-500/15 dark:border-amber-500/30 dark:text-amber-300',
     };
   }
   return {
     tone: 'green',
-    barClass: 'bg-emerald-500',
-    textClass: 'text-emerald-700',
-    badgeClass: 'bg-emerald-50 border-emerald-200 text-emerald-700',
+    barClass: 'bg-emerald-500 dark:bg-emerald-400',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+    badgeClass:
+      'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300',
   };
+}
+
+const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+/**
+ * Escapes a single CSV field using RFC 4180 quoting and neutralizes leading
+ * spreadsheet formula characters so exported tables open safely in Excel/Sheets.
+ */
+export function escapeExtractCsvCell(value: unknown): string {
+  const raw = String(value ?? '').replace(/\r\n?/g, '\n').trim();
+  const safe = CSV_FORMULA_PREFIX_RE.test(raw) ? `'${raw}` : raw;
+  if (/[",\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+/**
+ * Serializes extracted document rows to UTF-8 CSV for Section 3 downloads.
+ */
+export function buildExtractCsvContent(
+  rows: ReadonlyArray<
+    Pick<ExtractTableRow, 'fileName' | 'name' | 'idNumber' | 'nationality' | 'status'>
+  >
+): string {
+  const header = ['File Name', 'Name', 'Passport / Iqama / National ID', 'Nationality', 'Status'];
+  const lines = [header.map(escapeExtractCsvCell).join(',')];
+  for (const row of rows) {
+    lines.push(
+      [
+        row.fileName,
+        row.name,
+        row.idNumber,
+        row.nationality,
+        row.status,
+      ]
+        .map(escapeExtractCsvCell)
+        .join(',')
+    );
+  }
+  return lines.join('\r\n');
 }

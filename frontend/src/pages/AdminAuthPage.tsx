@@ -50,8 +50,11 @@ export function AdminAuthPage() {
 
   if (checking) {
     return (
-      <div className="min-h-[70vh] flex items-center justify-center">
-        <Loader2 className="w-8 h-8 text-[#0A1832] animate-spin" />
+      <div className="rc-shell min-h-[75vh] flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-8 h-8 text-[var(--rc-gold-bright)] animate-spin" />
+        <span className="font-mono text-xs text-[var(--rc-text-muted)]">
+          Verifying admin session...
+        </span>
       </div>
     );
   }
@@ -133,161 +136,173 @@ export function AdminAuthPage() {
   };
 
   return (
-    <main className="max-w-md mx-auto px-4 py-12">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-[0_14px_40px_-15px_rgba(10,24,50,0.14)] p-7">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="w-11 h-11 rounded-xl bg-[#0A1832] text-[#D9A441] flex items-center justify-center">
-            {mode === 'forgot' ? <Mail className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
-          </div>
-          <div>
-            <h1 className="text-xl font-extrabold text-[#0A1832]">
-              {mode === 'forgot'
-                ? 'Reset Owner Password'
-                : initialized
-                ? 'Owner Admin Sign In'
-                : 'One-Time Owner Setup'}
-            </h1>
-            <p className="text-xs text-slate-500">Captain Kashaf Center — Private Control Panel</p>
-          </div>
-        </div>
+    <main className="rc-shell min-h-[calc(100vh-140px)] flex items-center justify-center px-4 py-12">
+      <div className="rc-card max-w-md w-full p-7 relative overflow-hidden">
+        <div className="absolute -top-20 -right-20 w-44 h-44 rounded-full bg-[var(--rc-gold-soft)] blur-3xl pointer-events-none" />
 
-        {!initialized && mode === 'auth' && (
-          <div className="mb-4 bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 flex items-start gap-2">
-            <ShieldAlert className="w-4 h-4 text-[#D9A441] shrink-0 mt-0.5" />
-            <span>
-              First-time setup: enter the designated owner email and choose a strong password (minimum
-              {` ${MIN_ADMIN_PASSWORD_LENGTH} `}characters). Sign-up locks permanently after this account is created.
-            </span>
-          </div>
-        )}
-
-        {error && (
-          <div className="mb-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-3 text-xs font-medium">
-            {error}
-          </div>
-        )}
-
-        {info && (
-          <div className="mb-4 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 text-xs font-medium">
-            {info}
-          </div>
-        )}
-
-        {mode === 'auth' ? (
-          <form onSubmit={handleAuthSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Owner Email</label>
-              <input
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="owner@example.com"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-[#0A1832] outline-none"
-              />
+        <div className="relative z-10">
+          <div className="flex items-center gap-3.5 mb-6">
+            <div className="w-11 h-11 rounded-xl bg-[#0A1832] dark:bg-[var(--rc-gold-soft)] border border-[var(--rc-gold-border)] text-[#FFD682] flex items-center justify-center shrink-0">
+              {mode === 'forgot' ? <Mail className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
             </div>
-
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                Password {!initialized && `(min ${MIN_ADMIN_PASSWORD_LENGTH} characters)`}
-              </label>
-              <PasswordInput
-                required
-                minLength={initialized ? 1 : MIN_ADMIN_PASSWORD_LENGTH}
-                autoComplete={initialized ? 'current-password' : 'new-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
+              <span className="rc-label-caps text-[10px] text-[var(--rc-gold)] block">
+                Private Control Console
+              </span>
+              <h1 className="font-editorial text-2xl font-medium text-[var(--rc-text)] leading-tight">
+                {mode === 'forgot'
+                  ? 'Reset Owner Password'
+                  : initialized
+                  ? 'Owner Admin Sign In'
+                  : 'One-Time Owner Setup'}
+              </h1>
             </div>
+          </div>
 
-            {!initialized && (
+          {!initialized && mode === 'auth' && (
+            <div className="mb-4 bg-amber-500/12 border border-amber-500/30 rounded-xl p-3 text-xs text-amber-800 dark:text-[#FFD682] flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                First-time setup: enter the designated owner email and choose a strong password (minimum
+                {` ${MIN_ADMIN_PASSWORD_LENGTH} `}characters). Sign-up locks permanently after this account is created.
+              </span>
+            </div>
+          )}
+
+          {error && (
+            <div className="mb-4 bg-rose-500/12 border border-rose-500/30 text-rose-700 dark:text-[#FFB4AB] rounded-xl p-3 text-xs font-medium">
+              {error}
+            </div>
+          )}
+
+          {info && (
+            <div className="mb-4 bg-emerald-500/12 border border-emerald-500/30 text-emerald-800 dark:text-[#34D399] rounded-xl p-3 text-xs font-medium">
+              {info}
+            </div>
+          )}
+
+          {mode === 'auth' ? (
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                  Confirm Password
+                <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
+                  Owner Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="owner@example.com"
+                  className="rc-input w-full px-3.5 py-2.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
+                  Password {!initialized && `(min ${MIN_ADMIN_PASSWORD_LENGTH} characters)`}
                 </label>
                 <PasswordInput
                   required
-                  minLength={MIN_ADMIN_PASSWORD_LENGTH}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  minLength={initialized ? 1 : MIN_ADMIN_PASSWORD_LENGTH}
+                  autoComplete={initialized ? 'current-password' : 'new-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="rc-input"
                 />
               </div>
-            )}
 
-            <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileReset} />
+              {!initialized && (
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
+                    Confirm Password
+                  </label>
+                  <PasswordInput
+                    required
+                    minLength={MIN_ADMIN_PASSWORD_LENGTH}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="rc-input"
+                  />
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-3 px-4 rounded-xl bg-[#0A1832] hover:bg-[#13294B] text-white font-bold text-sm transition cursor-pointer disabled:opacity-60"
-            >
-              {submitting
-                ? 'Verifying...'
-                : initialized
-                ? 'Sign In to Dashboard'
-                : 'Create Owner Account'}
-            </button>
+              <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileReset} />
 
-            {initialized && (
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer"
+              >
+                {submitting
+                  ? 'Verifying...'
+                  : initialized
+                  ? 'Sign In to Dashboard'
+                  : 'Create Owner Account'}
+              </button>
+
+              {initialized && (
+                <div className="text-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setInfo(null);
+                      setMode('forgot');
+                      setTurnstileReset((n) => n + 1);
+                    }}
+                    className="text-xs font-semibold text-[var(--rc-text-muted)] hover:text-[var(--rc-gold)] cursor-pointer transition"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+              )}
+            </form>
+          ) : (
+            <form onSubmit={handleForgotSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
+                  Owner Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="owner@example.com"
+                  className="rc-input w-full px-3.5 py-2.5 text-sm"
+                />
+              </div>
+
+              <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileReset} />
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4" />
+                {submitting ? 'Sending...' : 'Send One-Time Reset Link'}
+              </button>
+
               <div className="text-center pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     setError(null);
                     setInfo(null);
-                    setMode('forgot');
+                    setMode('auth');
                     setTurnstileReset((n) => n + 1);
                   }}
-                  className="text-xs font-semibold text-slate-500 hover:text-[#0A1832] cursor-pointer"
+                  className="text-xs font-semibold text-[var(--rc-text-muted)] hover:text-[var(--rc-gold)] cursor-pointer transition"
                 >
-                  Forgot password?
+                  Back to Sign In
                 </button>
               </div>
-            )}
-          </form>
-        ) : (
-          <form onSubmit={handleForgotSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Owner Email</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="owner@example.com"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-[#0A1832] outline-none"
-              />
-            </div>
-
-            <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileReset} />
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-3 px-4 rounded-xl bg-[#0A1832] hover:bg-[#13294B] text-white font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
-            >
-              <KeyRound className="w-4 h-4 text-[#D9A441]" />
-              {submitting ? 'Sending...' : 'Send One-Time Reset Link'}
-            </button>
-
-            <div className="text-center pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setInfo(null);
-                  setMode('auth');
-                  setTurnstileReset((n) => n + 1);
-                }}
-                className="text-xs font-semibold text-slate-500 hover:text-[#0A1832] cursor-pointer"
-              >
-                Back to Sign In
-              </button>
-            </div>
-          </form>
-        )}
+            </form>
+          )}
+        </div>
       </div>
     </main>
   );

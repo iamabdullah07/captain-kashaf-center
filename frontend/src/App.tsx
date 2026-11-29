@@ -6,6 +6,9 @@ import { Footer } from './components/Footer';
 import { HomePage } from './pages/HomePage';
 import { TermsPage } from './pages/TermsPage';
 import { ReportPage } from './pages/ReportPage';
+import { ThemeProvider } from './lib/theme';
+import { HomeSectionProvider } from './lib/homeSectionContext';
+import { AdminShellProvider } from './lib/adminShellContext';
 
 const AdminAuthPage = lazy(() =>
   import('./pages/AdminAuthPage').then((m) => ({ default: m.AdminAuthPage }))
@@ -39,29 +42,35 @@ function RouteMetaManager() {
 
 export function App() {
   return (
-    <HashRouter>
-      <RouteMetaManager />
-      <div className="min-h-screen flex flex-col">
-        <InstallBanner />
-        <Header />
-        <div className="flex-1">
-          <Suspense
-            fallback={
-              <div className="py-20 text-center text-sm text-slate-400">Loading...</div>
-            }
-          >
-            <Routes>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/terms" element={<TermsPage />} />
-              <Route path="/report" element={<ReportPage />} />
-              <Route path="/admin" element={<AdminAuthPage />} />
-              <Route path="/admin/reset" element={<AdminResetPage />} />
-            </Routes>
-          </Suspense>
-        </div>
-        <Footer />
-      </div>
-    </HashRouter>
+    <ThemeProvider>
+      <HashRouter>
+        <AdminShellProvider>
+          <HomeSectionProvider>
+            <RouteMetaManager />
+            <div className="min-h-screen flex flex-col bg-[var(--ck-canvas)] text-[var(--ck-text)] transition-colors duration-200">
+              <InstallBanner />
+              <Header />
+              <div className="flex-1">
+                <Suspense
+                  fallback={
+                    <div className="py-20 text-center text-sm ck-text-muted">Loading...</div>
+                  }
+                >
+                  <Routes>
+                    <Route path="/" element={<HomePage />} />
+                    <Route path="/terms" element={<TermsPage />} />
+                    <Route path="/report" element={<ReportPage />} />
+                    <Route path="/admin" element={<AdminAuthPage />} />
+                    <Route path="/admin/reset" element={<AdminResetPage />} />
+                  </Routes>
+                </Suspense>
+              </div>
+              <Footer />
+            </div>
+          </HomeSectionProvider>
+        </AdminShellProvider>
+      </HashRouter>
+    </ThemeProvider>
   );
 }
 

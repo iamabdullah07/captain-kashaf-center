@@ -31,41 +31,43 @@ export function ReportPage() {
     <main className="max-w-xl mx-auto px-4 sm:px-6 py-10">
       <Link
         to="/"
-        className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-[#0A1832] mb-6"
+        className="inline-flex items-center gap-1.5 text-sm font-semibold ck-text-muted hover:text-[var(--ck-text)] mb-6 transition-colors"
       >
         <ArrowLeft className="w-4 h-4" />
         Back to QR Generator
       </Link>
 
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6 sm:p-8">
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-[#D9A441]">
+      <div className="ck-card p-6 sm:p-8">
+        <div className="flex items-center gap-3.5 mb-6 pb-4 border-b ck-border-hairline">
+          <div className="w-11 h-11 rounded-xl ck-gold-tint flex items-center justify-center shrink-0">
             <Flag className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-xl font-extrabold text-[#0A1832]">Report Abuse or Unsafe Link</h1>
-            <p className="text-xs text-slate-500">
+            <h1 className="font-display text-xl font-extrabold ck-text-main">
+              Report Abuse or Unsafe Link
+            </h1>
+            <p className="text-xs ck-text-muted mt-0.5">
               Help keep Captain Kashaf Center safe by flagging suspicious QR links.
             </p>
           </div>
         </div>
 
         {success && (
-          <div className="mb-4 flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 text-sm">
+          <div className="mb-4 flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 rounded-xl p-3 text-sm">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{success}</span>
           </div>
         )}
 
         {error && (
-          <div className="mb-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-3 text-sm">
+          <div className="mb-4 bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-xl p-3 text-sm">
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+            <label className="block text-xs font-semibold ck-text-muted mb-1.5">
               Short QR Link or ID
             </label>
             <input
@@ -74,12 +76,12 @@ export function ReportPage() {
               value={idOrUrl}
               onChange={(e) => setIdOrUrl(e.target.value)}
               placeholder="https://.../f/AbC123xY or AbC123xY"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-[#0A1832] outline-none"
+              className="ck-input w-full h-11 px-3.5 text-sm"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+            <label className="block text-xs font-semibold ck-text-muted mb-1.5">
               Reason for Reporting
             </label>
             <textarea
@@ -90,14 +92,14 @@ export function ReportPage() {
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="Describe the issue (e.g., phishing link, malware, unauthorized content)..."
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-[#0A1832] outline-none"
+              className="ck-input w-full px-3.5 py-2.5 text-sm resize-y"
             />
           </div>
 
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-3 px-4 rounded-xl bg-[#0A1832] hover:bg-[#13294B] text-white font-bold text-sm transition cursor-pointer disabled:opacity-60"
+            className="ck-btn-primary w-full h-12 px-4 rounded-[14px] font-bold text-sm cursor-pointer disabled:opacity-60"
           >
             {submitting ? 'Submitting Report...' : 'Submit Report'}
           </button>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { AdminAccountSection } from '../src/components/AdminAccountSection';
 import {
@@ -8,12 +9,14 @@ import {
   formatShortDate,
 } from '../src/components/AdminAnalyticsSection';
 import { AdminCleanupSettingsSection } from '../src/components/AdminCleanupSettingsSection';
+import { AdminCommandPalette } from '../src/components/AdminCommandPalette';
 import { AdminFilesSection } from '../src/components/AdminFilesSection';
 import { AdminGeminiSettings } from '../src/components/AdminGeminiSettings';
 import { AdminLogsSection } from '../src/components/AdminLogsSection';
 import { AdminReportsSection } from '../src/components/AdminReportsSection';
 import { ConfirmDialog } from '../src/components/ConfirmDialog';
 import { PasswordInput } from '../src/components/PasswordInput';
+import { AdminDashboard } from '../src/pages/AdminDashboard';
 import type { AdminAnalyticsResponse, AdminStatsResponse } from '../src/lib/api';
 
 function buildSampleAnalytics(empty = false): AdminAnalyticsResponse {
@@ -314,5 +317,57 @@ describe('Admin Dashboard V2 Frontend Components & Helpers', () => {
     );
     expect(geminiHtml).toContain('Paste Gemini API key (AIza...)');
     expect(geminiHtml).toContain('Keys are encrypted at rest with AES-GCM');
+
+    const confirmWordHtml = renderToStaticMarkup(
+      React.createElement(ConfirmDialog, {
+        open: true,
+        title: 'Immediate Purge',
+        description: 'Confirm purge.',
+        confirmLabel: 'Run Cleanup',
+        requireWord: 'CONFIRM',
+        onConfirm: noop,
+        onCancel: noop,
+      })
+    );
+    expect(confirmWordHtml).toContain('CONFIRM');
+    expect(confirmWordHtml).toContain('disabled=""');
+
+    const paletteHtml = renderToStaticMarkup(
+      React.createElement(AdminCommandPalette, {
+        open: true,
+        onClose: noop,
+        activeTab: 'overview',
+        onSelectTab: noop,
+        onRefresh: noop,
+        onRunCleanup: noop,
+        autoRefreshEnabled: true,
+        onToggleAutoRefresh: noop,
+        isDark: true,
+        onToggleTheme: noop,
+        onLogout: noop,
+        onGoHome: noop,
+      })
+    );
+    expect(paletteHtml).toContain('Navigation Sections');
+    expect(paletteHtml).toContain('Quick Actions');
+    expect(paletteHtml).toContain('Run Storage Cleanup Now');
+
+    const dashboardHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(AdminDashboard, {
+          ownerEmail: 'owner@example.com',
+          onLoggedOut: noop,
+        })
+      )
+    );
+    expect(dashboardHtml).toContain('Captain Kashaf Center');
+    expect(dashboardHtml).toContain('Files and Links');
+    expect(dashboardHtml).toContain('Abuse Reports');
+    expect(dashboardHtml).toContain('Cleanup and Login Logs');
+    expect(dashboardHtml).toContain('Gemini AI Keys');
+    expect(dashboardHtml).toContain('Cleanup Settings');
+    expect(dashboardHtml).toContain('Account and Sessions');
   });
 });

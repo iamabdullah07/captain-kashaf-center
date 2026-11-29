@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 interface ConfirmDialogProps {
@@ -9,11 +9,12 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   danger?: boolean;
   loading?: boolean;
+  requireWord?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-/** Accessible confirmation modal for destructive admin actions. */
+/** Accessible confirmation modal for destructive actions, with optional type-to-confirm safety gate. */
 export function ConfirmDialog({
   open,
   title,
@@ -22,11 +23,17 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   danger = true,
   loading = false,
+  requireWord,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const [typedWord, setTypedWord] = useState('');
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setTypedWord('');
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !loading) {
         onCancel();
@@ -38,9 +45,12 @@ export function ConfirmDialog({
 
   if (!open) return null;
 
+  const expected = requireWord?.trim().toUpperCase();
+  const wordSatisfied = !expected || typedWord.trim().toUpperCase() === expected;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[1px] p-4"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-[#050B1A]/75 backdrop-blur-md p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
@@ -49,19 +59,24 @@ export function ConfirmDialog({
       }}
     >
       <div
-        className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-md w-full p-6 space-y-4"
+        className="w-full max-w-md rounded-[18px] p-6 space-y-4 bg-[var(--rc-surface-low,var(--ck-surface))] border border-[var(--rc-border-strong,var(--ck-border))] shadow-[var(--rc-shadow-elevated,var(--ck-shadow-elevated))]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
             <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                danger ? 'bg-rose-50 text-rose-600' : 'bg-amber-50 text-[#D9A441]'
+              className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                danger
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-[#ffb4ab] border border-rose-500/30'
+                  : 'ck-gold-tint'
               }`}
             >
               <AlertTriangle className="w-5 h-5" />
             </div>
-            <h3 id="confirm-dialog-title" className="text-base font-extrabold text-[#0A1832]">
+            <h3
+              id="confirm-dialog-title"
+              className="font-editorial text-lg font-semibold text-[var(--rc-text,var(--ck-text))] leading-snug"
+            >
               {title}
             </h3>
           </div>
@@ -70,29 +85,53 @@ export function ConfirmDialog({
             disabled={loading}
             onClick={onCancel}
             aria-label="Close confirmation dialog"
-            className="p-1 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+            className="p-1.5 text-[var(--rc-text-muted,var(--ck-text-muted))] hover:text-[var(--rc-text,var(--ck-text))] rounded-lg hover:bg-[var(--rc-surface-high,var(--ck-surface-2))] transition cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <p className="text-sm text-slate-600 leading-relaxed">{description}</p>
+        <p className="text-xs sm:text-[13px] text-[var(--rc-text-muted,var(--ck-text-muted))] leading-relaxed">
+          {description}
+        </p>
 
-        <div className="flex items-center justify-end gap-2.5 pt-1">
+        {expected && (
+          <div className="space-y-1.5 pt-1">
+            <label
+              htmlFor="confirm-dialog-word"
+              className="block rc-label-caps text-[var(--rc-text-muted,var(--ck-text-muted))]"
+            >
+              Type <span className="font-mono text-rose-500 dark:text-[#ffb4ab]">{expected}</span> to confirm
+            </label>
+            <input
+              id="confirm-dialog-word"
+              type="text"
+              autoComplete="off"
+              value={typedWord}
+              onChange={(e) => setTypedWord(e.target.value)}
+              placeholder={expected}
+              className="rc-input w-full h-10 px-3 text-sm font-mono uppercase tracking-wider"
+            />
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2.5 pt-2">
           <button
             type="button"
             disabled={loading}
             onClick={onCancel}
-            className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            className="rc-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !wordSatisfied}
             onClick={onConfirm}
-            className={`px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer disabled:opacity-50 ${
-              danger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-[#0A1832] hover:bg-[#13294B]'
+            className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition ${
+              danger
+                ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-md shadow-rose-900/20'
+                : 'rc-btn-gold'
             }`}
           >
             {loading ? 'Working...' : confirmLabel}

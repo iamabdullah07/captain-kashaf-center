@@ -7,6 +7,7 @@ import {
   computeQrLabelLayout,
   getMaxQrPrintPt,
   getMinQrPrintPt,
+  PT_PER_CM,
   QR_LABEL_FONT_STACK,
   type PdfPageGeometry,
   type PdfPlacement,
@@ -37,7 +38,11 @@ function DummyQrPlaceholder({ active, showBorder }: { active: boolean; showBorde
     <div
       aria-label="QR preview placeholder"
       className={`w-full h-full bg-white p-[10%] flex flex-col items-center justify-center relative select-none pointer-events-none ${
-        showBorder ? (active ? 'border-2 border-[#D9A441]' : 'border-2 border-slate-400 border-dashed') : ''
+        showBorder
+          ? active
+            ? 'border-2 border-[#D9A441]'
+            : 'border-2 border-slate-400 border-dashed'
+          : ''
       }`}
     >
       <svg
@@ -46,22 +51,9 @@ function DummyQrPlaceholder({ active, showBorder }: { active: boolean; showBorde
         aria-hidden="true"
         shapeRendering="crispEdges"
       >
-        {/* Top-left finder */}
-        <path
-          fill="currentColor"
-          d="M1 1h7v7H1V1zm1 1v5h5V2H2zm1 1h3v3H3V3z"
-        />
-        {/* Top-right finder */}
-        <path
-          fill="currentColor"
-          d="M21 1h7v7h-7V1zm1 1v5h5V2h-5zm1 1h3v3h-3V3z"
-        />
-        {/* Bottom-left finder */}
-        <path
-          fill="currentColor"
-          d="M1 21h7v7H1v-7zm1 1v5h5v-5H2zm1 1h3v3H3v-3z"
-        />
-        {/* Decorative placeholder modules */}
+        <path fill="currentColor" d="M1 1h7v7H1V1zm1 1v5h5V2H2zm1 1h3v3H3V3z" />
+        <path fill="currentColor" d="M21 1h7v7h-7V1zm1 1v5h5V2h-5zm1 1h3v3h-3V3z" />
+        <path fill="currentColor" d="M1 21h7v7H1v-7zm1 1v5h5v-5H2zm1 1h3v3H3v-3z" />
         <path
           fill="currentColor"
           d="M10 2h2v2h-2zM14 2h3v2h-3zM11 6h2v3h-2zM16 5h2v2h-2zM2 10h2v2H2zM6 11h3v2H6zM12 11h5v5h-5zM20 10h2v3h-2zM25 11h2v2h-2zM3 15h3v2H3zM19 16h3v2h-3zM24 16h3v3h-3zM10 19h2v3h-2zM15 20h4v2h-4zM21 21h2v2h-2zM25 22h3v3h-3zM11 25h3v2h-3zM17 25h3v3h-3zM23 26h2v2h-2z"
@@ -75,8 +67,8 @@ function DummyQrPlaceholder({ active, showBorder }: { active: boolean; showBorde
 }
 
 const CORNER_HIT_STYLE_BASE = {
-  width: '14px',
-  height: '14px',
+  width: '16px',
+  height: '16px',
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
@@ -89,7 +81,7 @@ function CornerDotHandle() {
   return (
     <span
       aria-hidden="true"
-      className="w-3 h-3 rounded-full bg-[#D9A441] border-2 border-[#0A1832] shadow-sm pointer-events-none block"
+      className="w-3.5 h-3.5 rounded-full bg-[#D9A441] border-2 border-[#0A1832] shadow-md pointer-events-none block ring-2 ring-[#D9A441]/30"
     />
   );
 }
@@ -105,7 +97,7 @@ export function PdfPageCanvas({
   qrLabelText,
   disabled = false,
   fitContainerWidth = true,
-  maxBaseWidthPx = 560,
+  maxBaseWidthPx = 620,
   showPageLabel = false,
   showBorder = true,
   onSelectPlacement,
@@ -158,9 +150,9 @@ export function PdfPageCanvas({
 
   const rawScaleAt100 = 96 / 72;
   const isDesktopViewport = viewportSize.width >= 1024;
-  // Keep default compact fit <= ~56% of viewport height so preview + controls stay visible together
+  // Keep default compact fit <= ~58% of viewport height so preview + controls stay visible together
   const maxFitHeightPx = isDesktopViewport
-    ? Math.max(260, Math.min(580, Math.round(viewportSize.height * 0.56)))
+    ? Math.max(280, Math.min(620, Math.round(viewportSize.height * 0.58)))
     : Math.max(240, Math.round(viewportSize.height * 0.54));
   const fitCapWidth = Math.max(200, Math.min(maxBaseWidthPx, containerWidth - 4));
   const fitScaleByW = fitCapWidth / Math.max(1, pageGeom.displayedWidthPt);
@@ -249,9 +241,8 @@ export function PdfPageCanvas({
           maxDpr: 3,
         });
 
-        // Account for /UserUnit when computing pdf.js scale against physical points
-        const baseScale = desiredCssWidth / Math.max(1, baseViewport.width);
-        const renderViewport = loadedPage.getViewport({ scale: baseScale * backingDpr });
+        const baseScaleFactor = desiredCssWidth / Math.max(1, baseViewport.width);
+        const renderViewport = loadedPage.getViewport({ scale: baseScaleFactor * backingDpr });
 
         const offscreen = document.createElement('canvas');
         offscreen.width = Math.max(1, Math.floor(renderViewport.width));
@@ -342,12 +333,7 @@ export function PdfPageCanvas({
     []
   );
 
-  const commitFromCssBox = (
-    id: string,
-    xPx: number,
-    yPx: number,
-    sidePx: number
-  ) => {
+  const commitFromCssBox = (id: string, xPx: number, yPx: number, sidePx: number) => {
     const rect = wrapperRef.current?.getBoundingClientRect();
     const wCss = rect && rect.width > 0 ? rect.width : pageRectW;
     const hCss = rect && rect.height > 0 ? rect.height : pageRectH;
@@ -365,21 +351,22 @@ export function PdfPageCanvas({
   };
 
   return (
-    <div ref={outerRef} className="w-full min-w-0 flex flex-col items-center gap-1">
+    <div ref={outerRef} className="w-full min-w-0 flex flex-col items-center gap-1.5">
       {showPageLabel && (
-        <div className="text-[11px] font-semibold text-slate-500">
+        <div className="text-[11px] font-mono font-semibold ck-text-muted">
           Page {pageGeom.pageIndex + 1}
           {pageGeom.rotation !== 0 ? ` (${pageGeom.rotation}° rotated)` : ''}
         </div>
       )}
 
+      {/* White paper PDF surface strictly preserved in both light and dark modes */}
       <div
         ref={wrapperRef}
         data-page-index={pageGeom.pageIndex}
         style={{ width: `${cssWidth}px`, height: `${cssHeight}px` }}
-        className="relative mx-auto bg-white shadow-sm border border-slate-300 select-none shrink-0"
+        className="relative mx-auto bg-white shadow-[0_14px_38px_-10px_rgba(10,24,50,0.28)] border border-slate-300/90 rounded-[4px] select-none shrink-0"
       >
-        <div className="w-full h-full overflow-hidden pointer-events-none">
+        <div className="w-full h-full overflow-hidden pointer-events-none rounded-[3px]">
           <canvas
             ref={canvasRef}
             style={{ width: `${cssWidth}px`, height: `${cssHeight}px` }}
@@ -397,6 +384,9 @@ export function PdfPageCanvas({
           const effectiveY = liveBoxOverride?.id === placement.id ? liveBoxOverride.y : boxY;
           const effectiveSide =
             liveBoxOverride?.id === placement.id ? liveBoxOverride.side : boxSide;
+          const liveCm = Number(
+            (((effectiveSide / Math.max(1, pageRectW)) * pageGeom.displayedWidthPt) / PT_PER_CM).toFixed(1)
+          );
           const labelLayout =
             qrLabelText && pageRectW > 0 && pageRectH > 0
               ? computeQrLabelLayout({
@@ -480,7 +470,11 @@ export function PdfPageCanvas({
                   touchAction: 'none',
                   cursor: disabled ? 'default' : 'move',
                 }}
-                className={`group ${showBorder && active ? 'ring-2 ring-[#D9A441]' : ''}`}
+                className={`group ${
+                  showBorder && active
+                    ? 'ring-2 ring-[#D9A441] shadow-[0_4px_16px_rgba(217,164,65,0.3)]'
+                    : ''
+                }`}
               >
                 {generatedQrDataUrl ? (
                   <div
@@ -498,6 +492,13 @@ export function PdfPageCanvas({
                   </div>
                 ) : (
                   <DummyQrPlaceholder active={active} showBorder={showBorder} />
+                )}
+
+                {/* Floating Live Size Pill while actively dragging/resizing */}
+                {showBorder && liveBoxOverride?.id === placement.id && (
+                  <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-[#0A1832] text-[#FFC55F] font-mono text-[10px] font-bold whitespace-nowrap shadow-md">
+                    {liveCm.toFixed(1)} cm
+                  </div>
                 )}
               </Rnd>
 
