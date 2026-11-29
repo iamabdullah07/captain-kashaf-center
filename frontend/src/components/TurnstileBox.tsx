@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { TURNSTILE_SITE_KEY } from '../lib/api';
+import { useTheme } from '../lib/theme';
 
 declare global {
   interface Window {
@@ -92,6 +93,7 @@ function loadTurnstileScript(): Promise<boolean> {
 
 /** Renders the Cloudflare Turnstile verification widget with visible fallback messaging on config or load errors. */
 export function TurnstileBox({ onToken, resetTrigger = 0 }: TurnstileBoxProps) {
+  const { isDark } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
@@ -134,7 +136,7 @@ export function TurnstileBox({ onToken, resetTrigger = 0 }: TurnstileBoxProps) {
         }
         widgetIdRef.current = window.turnstile.render(containerRef.current, {
           sitekey: TURNSTILE_SITE_KEY,
-          theme: 'light',
+          theme: isDark ? 'dark' : 'light',
           callback: (token) => {
             setFallbackMessage(null);
             onTokenRef.current(token);
@@ -166,7 +168,7 @@ export function TurnstileBox({ onToken, resetTrigger = 0 }: TurnstileBoxProps) {
         widgetIdRef.current = null;
       }
     };
-  }, []);
+  }, [isDark]);
 
   useEffect(() => {
     if (resetTrigger > 0 && widgetIdRef.current && window.turnstile) {
@@ -181,9 +183,9 @@ export function TurnstileBox({ onToken, resetTrigger = 0 }: TurnstileBoxProps) {
       {fallbackMessage && (
         <div
           role="alert"
-          className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2"
+          className="rounded-xl ck-gold-tint px-3.5 py-2.5 text-xs flex items-start gap-2"
         >
-          <AlertTriangle className="w-4 h-4 text-[#D9A441] shrink-0 mt-0.5" />
+          <AlertTriangle className="w-4 h-4 text-[#D9A441] dark:text-[#E8B94F] shrink-0 mt-0.5" />
           <span>{fallbackMessage}</span>
         </div>
       )}

@@ -43,27 +43,31 @@ export function AdminResetPage() {
   };
 
   return (
-    <main className="max-w-md mx-auto px-4 py-12">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-7">
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-xl bg-[#0A1832] text-[#D9A441] flex items-center justify-center">
+    <main className="rc-shell min-h-[calc(100vh-140px)] flex items-center justify-center px-4 py-12">
+      <div className="rc-card max-w-md w-full p-7">
+        <div className="flex items-center gap-3.5 mb-5">
+          <div className="w-10 h-10 rounded-xl bg-[#0A1832] dark:bg-[var(--rc-gold-soft)] border border-[var(--rc-gold-border)] text-[#FFD682] flex items-center justify-center shrink-0">
             <KeyRound className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-lg font-extrabold text-[#0A1832]">Set New Owner Password</h1>
-            <p className="text-xs text-slate-500">One-time password reset</p>
+            <span className="rc-label-caps text-[10px] text-[var(--rc-gold)] block">
+              One-Time Recovery
+            </span>
+            <h1 className="font-editorial text-xl font-medium text-[var(--rc-text)]">
+              Set New Owner Password
+            </h1>
           </div>
         </div>
 
         {doneMessage ? (
           <div className="space-y-4">
-            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 text-sm">
+            <div className="flex items-center gap-2 bg-emerald-500/12 border border-emerald-500/30 text-emerald-800 dark:text-[#34D399] rounded-xl p-3 text-sm">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{doneMessage}</span>
             </div>
             <Link
               to="/admin"
-              className="block w-full text-center py-2.5 px-4 rounded-xl bg-[#0A1832] text-white font-bold text-sm"
+              className="rc-btn-gold block w-full text-center py-2.5 px-4 rounded-xl text-sm"
             >
               Go to Admin Sign In
             </Link>
@@ -71,13 +75,13 @@ export function AdminResetPage() {
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
-              <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-3 text-xs">
+              <div className="bg-rose-500/12 border border-rose-500/30 text-rose-700 dark:text-[#FFB4AB] rounded-xl p-3 text-xs">
                 {error}
               </div>
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+              <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
                 New Password (minimum {MIN_ADMIN_PASSWORD_LENGTH} characters)
               </label>
               <PasswordInput
@@ -86,11 +90,12 @@ export function AdminResetPage() {
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
+                className="rc-input"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+              <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
                 Confirm New Password
               </label>
               <PasswordInput
@@ -99,13 +104,14 @@ export function AdminResetPage() {
                 autoComplete="new-password"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
+                className="rc-input"
               />
             </div>
 
             <button
               type="submit"
               disabled={submitting}
-              className="w-full py-3 px-4 rounded-xl bg-[#0A1832] hover:bg-[#13294B] text-white font-bold text-sm transition cursor-pointer disabled:opacity-60"
+              className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer"
             >
               {submitting ? 'Updating...' : 'Save New Password'}
             </button>

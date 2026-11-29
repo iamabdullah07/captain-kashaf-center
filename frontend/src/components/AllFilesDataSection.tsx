@@ -4,12 +4,15 @@ import {
   Check,
   Clock,
   Copy,
+  Download,
   FileArchive,
   FileText,
   GitMerge,
   KeyRound,
   Loader2,
   Pencil,
+  Plus,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -27,6 +30,7 @@ import {
 } from '../lib/api';
 import {
   applyManualEditNormalization,
+  buildExtractCsvContent,
   buildExtractDedupSummary,
   deduplicateRowsById,
   DEFAULT_GEMINI_MODELS,
@@ -42,6 +46,7 @@ import {
   type DuplicateIdRemoval,
   type ExtractTableRow,
 } from '../lib/extractHelpers';
+import { useHomeSection } from '../lib/homeSectionContext';
 import {
   applyVerifiedExtractionResult,
   buildExtractionCacheKey,
@@ -149,9 +154,9 @@ export function ExtractNameCell({
   onCopy: () => void;
 }) {
   return (
-    <div className="space-y-0.5">
+    <div className="space-y-1">
       <div className="flex items-center gap-1.5">
-        <span className="font-semibold text-[#0A1832]">
+        <span className="font-semibold ck-text-main">
           {row.status === 'queued'
             ? 'Queued...'
             : row.status === 'uploading'
@@ -166,10 +171,10 @@ export function ExtractNameCell({
             onClick={onCopy}
             title="Copy name (English)"
             aria-label="Copy name"
-            className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
+            className="p-1 rounded-md hover:bg-[var(--ck-surface-2)] ck-text-muted hover:text-[var(--ck-text)] transition cursor-pointer shrink-0"
           >
             {copiedKey === `cell:name:${row.rowId}` ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600" />
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
@@ -178,7 +183,7 @@ export function ExtractNameCell({
       </div>
       {row.status === 'done' && row.unclearFields?.includes('name') && (
         <div>
-          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 dark:border dark:border-amber-500/30">
             <AlertTriangle className="w-2.5 h-2.5" />
             Unclear name — review
           </span>
@@ -210,9 +215,9 @@ export function ExtractNationalityCell({
   onCopy: () => void;
 }) {
   return (
-    <div className="space-y-0.5">
+    <div className="space-y-1">
       <div className="flex items-center gap-1.5">
-        <span className="font-medium text-slate-700" dir="auto">
+        <span className="font-medium ck-text-main" dir="auto">
           {row.nationality || '-'}
         </span>
         {(row.nationality || row.originalScriptNationality) && (
@@ -221,10 +226,10 @@ export function ExtractNationalityCell({
             onClick={onCopy}
             title="Copy nationality"
             aria-label="Copy nationality"
-            className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer shrink-0"
+            className="p-1 rounded-md hover:bg-[var(--ck-surface-2)] ck-text-muted hover:text-[var(--ck-text)] transition cursor-pointer shrink-0"
           >
             {copiedKey === `cell:nat:${row.rowId}` ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600" />
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
@@ -234,7 +239,7 @@ export function ExtractNationalityCell({
       {row.status === 'done' && row.unknownNationality && (
         <div>
           <span
-            className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800"
+            className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 dark:border dark:border-amber-500/30"
             title={row.warnings?.join('; ')}
           >
             <AlertTriangle className="w-2.5 h-2.5" />
@@ -246,7 +251,7 @@ export function ExtractNationalityCell({
         !row.unknownNationality &&
         row.unclearFields?.includes('nationality') && (
           <div>
-            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 dark:border dark:border-amber-500/30">
               <AlertTriangle className="w-2.5 h-2.5" />
               Unclear nationality — review
             </span>
@@ -257,6 +262,7 @@ export function ExtractNationalityCell({
 }
 
 export function AllFilesDataSection() {
+  const { setHomeSection } = useHomeSection();
   const [config, setConfig] = useState<ExtractConfigResponse>({
     ok: true,
     maxPdfMb: 50,
@@ -1294,6 +1300,20 @@ export function AllFilesDataSection() {
     }
   };
 
+  const handleExportCsv = () => {
+    if (rows.length === 0) return;
+    const csv = `\uFEFF${buildExtractCsvContent(rows)}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `captain-kashaf-extracted-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const totalBatchMs = useMemo(() => {
     if (batchStartedAt === null || rows.length === 0) return 0;
     const end = hasActiveWork ? tickNow : batchFinishedAt ?? tickNow;
@@ -1313,26 +1333,76 @@ export function AllFilesDataSection() {
 
   const getStatusLabel = (row: ExtractTableRow): { text: string; badgeClass: string } => {
     if (row.status === 'queued') {
-      return { text: 'Queued', badgeClass: 'bg-slate-100 text-slate-600' };
+      return {
+        text: 'Queued',
+        badgeClass:
+          'bg-[var(--ck-surface-2)] border border-[var(--ck-border)] ck-text-muted',
+      };
     }
     if (row.status === 'uploading' || row.status === 'extracting') {
-      return { text: 'Processing', badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200' };
+      return {
+        text: 'Processing',
+        badgeClass: 'ck-gold-tint',
+      };
     }
     if (row.status === 'failed') {
-      return { text: 'Failed', badgeClass: 'bg-rose-100 text-rose-700 border border-rose-200' };
+      return {
+        text: 'Failed',
+        badgeClass:
+          'bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+      };
     }
-    return { text: 'Done', badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200' };
+    return {
+      text: 'Done',
+      badgeClass:
+        'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+    };
   };
 
+  const batchCompletionPct =
+    progressSummary.total > 0
+      ? Math.round(((progressSummary.done + progressSummary.failed) / progressSummary.total) * 100)
+      : 0;
+
   return (
-    <section className="max-w-5xl mx-auto px-4 sm:px-6 space-y-5">
-      {/* Top Bar: Model Selector + Progress & Elapsed Timer */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
+    <section className="max-w-[1200px] mx-auto px-4 sm:px-6 space-y-5">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ck-gold-tint text-[11px] font-bold uppercase tracking-wider">
+            <Sparkles className="w-3 h-3" />
+            <span>AI Document Intelligence</span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold font-display tracking-tight ck-text-main">
+            Extract Identity &amp; Document Data
+          </h1>
+          <p className="text-xs sm:text-sm ck-text-muted max-w-2xl">
+            Upload passports, Iqamas, national IDs, multi-page PDFs, or ZIP archives to extract structured Name, ID Number, and Nationality columns cleanly.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs ck-text-muted shrink-0">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl ck-surface-recessed font-semibold">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#D9A441]" />
+            <span>Auto-deduplicates repeated IDs</span>
+          </span>
+        </div>
+      </div>
+
+      {/* Engine Config & Telemetry Card */}
+      <div className="ck-card relative overflow-hidden p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        {hasActiveWork && (
+          <div
+            className="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-[#D9A441] via-[#F2CA6B] to-[#D9A441] animate-pulse"
+            aria-hidden="true"
+          />
+        )}
+
+        <div className="flex flex-wrap items-end gap-3.5">
           <div>
             <label
               htmlFor="extract-model-select"
-              className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1"
+              className="block text-[10px] font-bold uppercase tracking-widest ck-text-muted mb-1.5"
             >
               AI Vision Model
             </label>
@@ -1344,7 +1414,7 @@ export function AllFilesDataSection() {
                 setSelectedModel(nextModel);
                 saveExtractModelPrefs({ selectedModel: nextModel, allowFallback });
               }}
-              className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-[#0A1832] focus:border-[#0A1832] outline-none cursor-pointer"
+              className="ck-input px-3.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer bg-[var(--ck-surface-2)]"
             >
               <option value="auto">Auto (recommended)</option>
               {modelsList.map((m) => (
@@ -1356,7 +1426,7 @@ export function AllFilesDataSection() {
           </div>
 
           {selectedModel !== 'auto' && (
-            <label className="mt-4 inline-flex items-center gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl cursor-pointer select-none">
+            <label className="inline-flex items-center gap-2.5 text-xs font-semibold ck-text-main ck-surface-recessed px-3 py-2 rounded-xl cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={allowFallback}
@@ -1365,34 +1435,50 @@ export function AllFilesDataSection() {
                   setAllowFallback(nextFallback);
                   saveExtractModelPrefs({ selectedModel, allowFallback: nextFallback });
                 }}
-                className="w-3.5 h-3.5 accent-[#D9A441] rounded"
+                className="sr-only peer"
               />
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                  allowFallback
+                    ? 'bg-[#D9A441] border-[#D9A441]'
+                    : 'bg-[var(--ck-surface-3)] border-[var(--ck-border-strong)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                    allowFallback ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
               <span>Allow fallback</span>
             </label>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full ck-surface-recessed ck-text-muted font-semibold">
             <Sparkles className="w-3.5 h-3.5 text-[#D9A441]" />
-            Source: AI Vision Extraction
+            <span>Source: AI Vision Extraction</span>
           </span>
           <span
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold tabular-nums"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 dark:bg-emerald-500/12 dark:border-emerald-500/30 dark:text-emerald-300 font-bold tabular-nums"
             data-testid="extract-progress-count"
           >
             {progressSummary.total === 0
               ? '0 Jobs'
               : `${progressSummary.done} of ${progressSummary.total} done`}
             {progressSummary.failed > 0 && (
-              <span className="text-rose-700">&middot; {progressSummary.failed} failed</span>
+              <span className="text-rose-700 dark:text-rose-300">
+                &middot; {progressSummary.failed} failed
+              </span>
             )}
           </span>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-bold tabular-nums">
-            <Clock className="w-3.5 h-3.5 text-[#D9A441]" />
-            {formatElapsedTimer(totalBatchMs)}
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full ck-gold-tint font-bold tabular-nums font-mono">
+            <Clock className="w-3.5 h-3.5" />
+            <span>{formatElapsedTimer(totalBatchMs)}</span>
             {averagePerFileMs > 0 && (
-              <span className="font-medium text-amber-700">
+              <span className="font-sans font-semibold opacity-85">
                 &middot; Avg {formatElapsedTimer(averagePerFileMs)}/job
               </span>
             )}
@@ -1400,11 +1486,11 @@ export function AllFilesDataSection() {
         </div>
       </div>
 
-      {/* Active API Key Usage & Quota Tube */}
+      {/* Active API Key Usage & Quota Ribbon */}
       {quota && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="ck-card-compact px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 font-bold text-[#0A1832]">
+            <span className="inline-flex items-center gap-1.5 font-bold ck-text-main">
               <KeyRound className="w-3.5 h-3.5 text-[#D9A441]" />
               {quota.totalKeys === 0
                 ? 'No API Keys Configured'
@@ -1414,25 +1500,25 @@ export function AllFilesDataSection() {
             </span>
 
             {quota.totalKeys > 1 && (
-              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold">
+              <span className="px-2 py-0.5 rounded-full ck-surface-recessed ck-text-muted font-semibold">
                 {quota.keysUsedToday}/{quota.totalKeys} Keys Used
               </span>
             )}
 
             {quota.exhaustedKeysCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+              <span className="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 dark:bg-rose-500/15 dark:border-rose-500/30 dark:text-rose-300 font-semibold">
                 {quota.exhaustedKeysCount} Cooldown / Exhausted
               </span>
             )}
 
             {quota.activeKeyStatus === 'cooldown' && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+              <span className="px-2 py-0.5 rounded-full ck-gold-tint font-semibold">
                 Cooldown
               </span>
             )}
 
             {quota.activeKeyStatus === 'ready' && (quota.cooledDownModels?.length ?? 0) > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+              <span className="px-2 py-0.5 rounded-full ck-gold-tint font-semibold">
                 {quota.cooledDownModels!.map((m) => getShortModelBadge(m)).join(', ')} Cooldown &middot; Fallback Ready
               </span>
             )}
@@ -1446,23 +1532,23 @@ export function AllFilesDataSection() {
                   className="flex flex-wrap items-center gap-2.5 ml-auto"
                   title={`Key #${quota.activeKeyNumber}: ${quota.tokensUsedToday.toLocaleString()} tokens used today, ${quota.tokensRemaining.toLocaleString()} left out of ${quota.dailyTokenBudget.toLocaleString()} daily token budget (${quota.requestsToday} requests).`}
                 >
-                  <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                  <span className="text-[11px] font-semibold ck-text-muted tabular-nums">
                     Used:{' '}
-                    <strong className="text-[#0A1832]">
+                    <strong className="ck-text-main font-mono">
                       {formatCompactTokenCount(quota.tokensUsedToday)}
                     </strong>{' '}
                     &middot; Left:{' '}
-                    <strong className={tube.textClass}>
+                    <strong className={`${tube.textClass} font-mono`}>
                       {formatCompactTokenCount(quota.tokensRemaining)}
                     </strong>{' '}
-                    <span className="text-slate-400">
+                    <span className="opacity-75 font-mono">
                       / {formatCompactTokenCount(quota.dailyTokenBudget)} tokens
                     </span>
                   </span>
 
                   <div className="flex items-center gap-1.5">
                     <div
-                      className="h-2.5 w-28 sm:w-36 rounded-full bg-slate-200 overflow-hidden border border-slate-200/80"
+                      className="h-2.5 w-28 sm:w-36 rounded-full bg-[var(--ck-surface-3)] overflow-hidden border ck-border-hairline"
                       role="progressbar"
                       aria-valuenow={quota.remainingPct}
                       aria-valuemin={0}
@@ -1475,7 +1561,7 @@ export function AllFilesDataSection() {
                       />
                     </div>
                     <span
-                      className={`px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold tabular-nums ${tube.badgeClass}`}
+                      className={`px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold font-mono tabular-nums ${tube.badgeClass}`}
                     >
                       {quota.remainingPct}%
                     </span>
@@ -1486,8 +1572,8 @@ export function AllFilesDataSection() {
         </div>
       )}
 
-      {/* Upload Dropzone Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_12px_35px_-12px_rgba(10,24,50,0.08)] p-5 space-y-4">
+      {/* Adaptive Upload Dropzone Card */}
+      <div className="ck-card p-4 sm:p-5 space-y-3.5">
         <input
           ref={fileInputRef}
           type="file"
@@ -1502,66 +1588,134 @@ export function AllFilesDataSection() {
           className="hidden"
         />
 
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => fileInputRef.current?.click()}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
+        {rows.length === 0 ? (
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            onDragOver={(e) => {
               e.preventDefault();
-              fileInputRef.current?.click();
-            }
-          }}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragActive(true);
-          }}
-          onDragLeave={() => setDragActive(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragActive(false);
-            if (e.dataTransfer.files?.length) {
-              void handleFilesSelected(e.dataTransfer.files);
-            }
-          }}
-          className={`border-2 border-dashed rounded-xl p-6 text-center transition cursor-pointer ${
-            dragActive
-              ? 'border-[#D9A441] bg-amber-50/40'
-              : 'border-slate-300 hover:border-[#D9A441] bg-slate-50/40'
-          }`}
-        >
-          <div className="space-y-2">
-            <div className="w-11 h-11 rounded-xl bg-white border border-slate-200 shadow-xs flex items-center justify-center mx-auto text-[#0A1832]">
-              {preparingBatch ? (
-                <Loader2 className="w-5 h-5 animate-spin text-[#D9A441]" />
-              ) : (
-                <Upload className="w-5 h-5" />
-              )}
-            </div>
-            <div className="text-sm font-bold text-[#0A1832]">
-              {preparingBatch
-                ? 'Unpacking archives & preparing PDF pages...'
-                : 'Drop images, PDFs, ZIP archives, Word, or Excel/CSV documents here'}
-            </div>
-            <div className="text-xs text-slate-500">
-              or click to select multiple files &middot; up to {config.maxPdfMb} MB per PDF/ZIP
-            </div>
-            <div className="text-[11px] text-slate-400">
-              Accepted: JPG, JPEG, PNG, WEBP, HEIC, PDF (1 job/page), ZIP (nested supported), DOCX, DOC, XLSX, CSV, TXT
-              {` · Parallel concurrency: ${activeConcurrency}`}
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              if (e.dataTransfer.files?.length) {
+                void handleFilesSelected(e.dataTransfer.files);
+              }
+            }}
+            className={`border-2 border-dashed rounded-2xl p-6 sm:p-8 text-center transition cursor-pointer ${
+              dragActive
+                ? 'border-[#D9A441] bg-[#FBF3DE]/60 dark:bg-[rgba(232,185,79,0.08)]'
+                : 'border-[var(--ck-border-strong)] hover:border-[#D9A441] bg-[var(--ck-surface-2)]/60'
+            }`}
+          >
+            <div className="space-y-3 max-w-2xl mx-auto">
+              <div className="w-12 h-12 rounded-2xl ck-surface-recessed shadow-xs flex items-center justify-center mx-auto text-[#D9A441]">
+                {preparingBatch ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Upload className="w-5 h-5" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <div className="text-sm sm:text-base font-extrabold font-display ck-text-main">
+                  {preparingBatch
+                    ? 'Unpacking archives & preparing PDF pages...'
+                    : 'Drop images, PDFs, ZIP archives, Word, or Excel/CSV documents here'}
+                </div>
+                <div className="text-xs ck-text-muted">
+                  or click to select multiple files &middot; up to {config.maxPdfMb} MB per PDF/ZIP
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                {['PASSPORTS', 'IQAMA ID', 'NATIONAL CARDS', 'VISAS', 'PDF / ZIP / DOCX'].map(
+                  (tag) => (
+                    <span
+                      key={tag}
+                      className="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase ck-surface-recessed ck-text-muted"
+                    >
+                      {tag}
+                    </span>
+                  )
+                )}
+              </div>
+
+              <div className="text-[11px] ck-text-muted opacity-80">
+                Accepted: JPG, JPEG, PNG, WEBP, HEIC, PDF (1 job/page), ZIP (nested supported), DOCX, DOC, XLSX, CSV, TXT
+                {` · Parallel concurrency: ${activeConcurrency}`}
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              if (e.dataTransfer.files?.length) {
+                void handleFilesSelected(e.dataTransfer.files);
+              }
+            }}
+            className={`border border-dashed rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition cursor-pointer ${
+              dragActive
+                ? 'border-[#D9A441] bg-[#FBF3DE]/60 dark:bg-[rgba(232,185,79,0.08)]'
+                : 'border-[var(--ck-border-strong)] hover:border-[#D9A441] bg-[var(--ck-surface-2)]/50'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm">
+              <div className="w-7 h-7 rounded-lg ck-gold-tint flex items-center justify-center shrink-0">
+                {preparingBatch ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+              </div>
+              <span className="font-bold ck-text-main">
+                {preparingBatch
+                  ? 'Unpacking archives & preparing PDF pages...'
+                  : 'Add more files (PDF, images, ZIP, DOCX)'}
+              </span>
+              <span className="hidden md:inline text-xs ck-text-muted">
+                &middot; Max {config.maxPdfMb} MB per archive &middot; Concurrency {activeConcurrency}
+              </span>
+            </div>
+            <span className="ck-btn-secondary px-3 py-1.5 rounded-lg text-xs font-bold">
+              Browse Files
+            </span>
+          </div>
+        )}
 
         {bannerError && (
-          <div className="flex items-start gap-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-3 text-xs sm:text-sm">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+          <div className="flex items-start gap-2.5 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-300 rounded-xl px-4 py-3 text-xs sm:text-sm">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
             <span className="flex-1">{bannerError}</span>
             <button
               type="button"
               onClick={() => setBannerError(null)}
               aria-label="Dismiss error"
-              className="text-rose-500 hover:text-rose-700 cursor-pointer"
+              className="text-rose-500 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-200 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1569,14 +1723,14 @@ export function AllFilesDataSection() {
         )}
 
         {integrityWarning && (
-          <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-4 py-3 text-xs sm:text-sm">
-            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+          <div className="flex items-start gap-2.5 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 rounded-xl px-4 py-3 text-xs sm:text-sm">
+            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
             <span className="flex-1">{integrityWarning}</span>
             <button
               type="button"
               onClick={() => setIntegrityWarning(null)}
               aria-label="Dismiss integrity warning"
-              className="text-amber-700 hover:text-amber-900 cursor-pointer"
+              className="text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-200 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1584,7 +1738,7 @@ export function AllFilesDataSection() {
         )}
 
         {skippedNotices.length > 0 && (
-          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs space-y-1">
+          <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 rounded-xl px-4 py-3 text-xs space-y-1">
             <div className="font-bold">Some archive items were skipped:</div>
             <ul className="list-disc list-inside space-y-0.5">
               {skippedNotices.slice(0, 6).map((msg, i) => (
@@ -1599,13 +1753,30 @@ export function AllFilesDataSection() {
       </div>
 
       {/* ALL FILES DATA Card */}
-      <div className="bg-white rounded-2xl border-2 border-emerald-200/80 shadow-xs p-4 sm:p-5 space-y-3">
+      <div className="ck-card relative overflow-hidden p-4 sm:p-5 space-y-3.5">
+        {hasActiveWork && (
+          <div className="absolute inset-x-0 top-0 h-1 bg-[var(--ck-surface-3)]" aria-hidden="true">
+            <div
+              className="h-full bg-gradient-to-r from-[#D9A441] via-[#E8B94F] to-emerald-500 transition-all duration-300"
+              style={{ width: `${Math.max(8, batchCompletionPct)}%` }}
+            />
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-emerald-600" />
-            <h2 className="text-sm font-extrabold tracking-wide uppercase text-[#0A1832]">
+          <div className="flex items-center gap-2.5">
+            <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+              <Users className="w-4 h-4" />
+            </div>
+            <h2 className="text-sm font-extrabold font-display tracking-wide uppercase ck-text-main">
               ALL FILES DATA
             </h2>
+            {hasActiveWork && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full ck-gold-tint text-[10px] font-bold">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>Processing batch...</span>
+              </span>
+            )}
           </div>
 
           {rows.length > 0 && (
@@ -1614,7 +1785,7 @@ export function AllFilesDataSection() {
                 <button
                   type="button"
                   onClick={handleMergeSelectedRows}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-900 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 dark:border-amber-500/35 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-xs font-bold text-amber-900 dark:text-amber-200 transition cursor-pointer"
                 >
                   <GitMerge className="w-3.5 h-3.5" />
                   <span>Merge Selected ({selectedMergeIds.size})</span>
@@ -1622,17 +1793,25 @@ export function AllFilesDataSection() {
               )}
               <button
                 type="button"
+                onClick={handleExportCsv}
+                className="ck-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#D9A441]" />
+                <span>Export CSV</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleCopyAllRows}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#0A1832] transition cursor-pointer"
+                className="ck-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer"
               >
                 {copiedKey === 'all-rows' ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                     <span>Copied All</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5 text-slate-500" />
+                    <Copy className="w-3.5 h-3.5 ck-text-muted" />
                     <span>Copy All Rows</span>
                   </>
                 )}
@@ -1640,7 +1819,7 @@ export function AllFilesDataSection() {
               <button
                 type="button"
                 onClick={handleClearAll}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold ck-text-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>CLEAR</span>
@@ -1652,120 +1831,118 @@ export function AllFilesDataSection() {
         {(tableState.totalUploadedCount > 0 || rows.length > 0) && (
           <div
             data-testid="extract-dedup-summary"
-            className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-700"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2 rounded-xl ck-surface-recessed text-xs ck-text-muted"
           >
             <span>
               Total files uploaded:{' '}
-              <strong className="text-[#0A1832]">{dedupSummary.totalFilesUploaded}</strong>
+              <strong className="ck-text-main font-mono">{dedupSummary.totalFilesUploaded}</strong>
             </span>
-            <span className="text-slate-300" aria-hidden="true">
+            <span className="opacity-40" aria-hidden="true">
               &middot;
             </span>
             <span>
               Unique IDs:{' '}
-              <strong className="text-emerald-700">{dedupSummary.uniqueIdCount}</strong>
+              <strong className="text-emerald-700 dark:text-emerald-400 font-mono">
+                {dedupSummary.uniqueIdCount}
+              </strong>
             </span>
-            <span className="text-slate-300" aria-hidden="true">
+            <span className="opacity-40" aria-hidden="true">
               &middot;
             </span>
             <span>
               Duplicate IDs removed:{' '}
               <strong
-                className={
-                  dedupSummary.duplicateIdsRemovedCount > 0 ? 'text-amber-800' : 'text-[#0A1832]'
-                }
+                className={`font-mono ${
+                  dedupSummary.duplicateIdsRemovedCount > 0
+                    ? 'ck-gold-text'
+                    : 'ck-text-main'
+                }`}
               >
                 {dedupSummary.duplicateIdsRemovedCount}
               </strong>
             </span>
-            <span className="text-slate-300" aria-hidden="true">
+            <span className="opacity-40" aria-hidden="true">
               &middot;
             </span>
             <span className="min-w-0 break-all">
               Repeated IDs:{' '}
               {dedupSummary.repeatedIdValues.length > 0 ? (
-                <strong className="font-mono text-[#0A1832]">
+                <strong className="font-mono ck-text-main">
                   {dedupSummary.repeatedIdValues.join(', ')}
                 </strong>
               ) : (
-                <span className="text-slate-500">None</span>
+                <span className="opacity-75">None</span>
               )}
             </span>
           </div>
         )}
 
-        <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
-          <table className="w-full text-left border-collapse min-w-[820px]">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/60 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <th className="py-3 px-4 w-[215px]">IMAGE / FILE</th>
-                <th className="py-3 px-4">
-                  <div className="inline-flex items-center gap-1.5">
-                    <span>NAME</span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyColumn('name')}
-                      title="Copy all names (vertical)"
-                      aria-label="Copy all names"
-                      className="p-1 rounded hover:bg-slate-200/70 text-slate-500 hover:text-[#0A1832] transition cursor-pointer"
-                    >
-                      {copiedKey === 'col:name' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </th>
-                <th className="py-3 px-4">
-                  <div className="inline-flex items-center gap-1.5">
-                    <span>PASSPORT / IQAMA / NATIONAL ID</span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyColumn('idNumber')}
-                      title="Copy all ID numbers (vertical)"
-                      aria-label="Copy all ID numbers"
-                      className="p-1 rounded hover:bg-slate-200/70 text-slate-500 hover:text-[#0A1832] transition cursor-pointer"
-                    >
-                      {copiedKey === 'col:idNumber' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </th>
-                <th className="py-3 px-4">
-                  <div className="inline-flex items-center gap-1.5">
-                    <span>NATIONALITY</span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyColumn('nationality')}
-                      title="Copy all nationalities (vertical)"
-                      aria-label="Copy all nationalities"
-                      className="p-1 rounded hover:bg-slate-200/70 text-slate-500 hover:text-[#0A1832] transition cursor-pointer"
-                    >
-                      {copiedKey === 'col:nationality' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </th>
-                <th className="py-3 px-4 text-right">ACTIONS</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
-              {rows.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-10 px-4 text-center text-xs sm:text-sm text-slate-400">
-                    Upload images, PDFs, ZIPs, or DOCX files above to extract Name, ID Number, and
-                    Nationality automatically.
-                  </td>
+        <div className="border ck-border-hairline rounded-xl overflow-hidden bg-[var(--ck-surface)]">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[820px]">
+              <thead>
+                <tr className="border-b ck-border-hairline bg-[var(--ck-surface-2)] text-[10px] font-bold uppercase tracking-widest ck-text-muted">
+                  <th className="py-3 px-4 w-[225px]">IMAGE / FILE</th>
+                  <th className="py-3 px-4">
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>NAME</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyColumn('name')}
+                        title="Copy all names (vertical)"
+                        aria-label="Copy all names"
+                        className="p-1 rounded hover:bg-[var(--ck-surface-3)] ck-text-muted hover:text-[var(--ck-text)] transition cursor-pointer"
+                      >
+                        {copiedKey === 'col:name' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </th>
+                  <th className="py-3 px-4">
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>PASSPORT / IQAMA / NATIONAL ID</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyColumn('idNumber')}
+                        title="Copy all ID numbers (vertical)"
+                        aria-label="Copy all ID numbers"
+                        className="p-1 rounded hover:bg-[var(--ck-surface-3)] ck-text-muted hover:text-[var(--ck-text)] transition cursor-pointer"
+                      >
+                        {copiedKey === 'col:idNumber' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </th>
+                  <th className="py-3 px-4">
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>NATIONALITY</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyColumn('nationality')}
+                        title="Copy all nationalities (vertical)"
+                        aria-label="Copy all nationalities"
+                        className="p-1 rounded hover:bg-[var(--ck-surface-3)] ck-text-muted hover:text-[var(--ck-text)] transition cursor-pointer"
+                      >
+                        {copiedKey === 'col:nationality' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </th>
+                  <th className="py-3 px-4 text-right">ACTIONS</th>
                 </tr>
-              ) : (
-                rows.map((row) => {
+              </thead>
+              {rows.length > 0 && (
+                <tbody className="divide-y divide-[var(--ck-border)] text-xs sm:text-sm">
+                  {rows.map((row) => {
                   const isBusy =
                     row.status === 'queued' || row.status === 'uploading' || row.status === 'extracting';
                   const liveMs =
@@ -1779,12 +1956,14 @@ export function AllFilesDataSection() {
                       key={row.rowId}
                       data-job-id={row.jobId}
                       className={`group transition ${
-                        row.status === 'failed' ? 'bg-rose-50/30' : 'hover:bg-slate-50/70'
+                        row.status === 'failed'
+                          ? 'bg-rose-50/40 dark:bg-rose-500/8'
+                          : 'hover:bg-[var(--ck-surface-2)]/60'
                       }`}
                     >
                       {/* Col 1: IMAGE / FILE */}
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2.5">
                           <input
                             type="checkbox"
                             checked={selectedMergeIds.has(row.rowId)}
@@ -1804,7 +1983,7 @@ export function AllFilesDataSection() {
                               })
                             }
                             title="Preview file"
-                            className="w-10 h-10 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer hover:border-[#D9A441]"
+                            className="w-10 h-10 rounded-lg border ck-border-hairline bg-[var(--ck-surface-2)] overflow-hidden flex items-center justify-center shrink-0 cursor-pointer hover:border-[#D9A441] transition"
                           >
                             {row.thumbnailUrl ? (
                               <img
@@ -1813,30 +1992,30 @@ export function AllFilesDataSection() {
                                 className="w-full h-full object-cover"
                               />
                             ) : row.kind === 'pdf' ? (
-                              <FileText className="w-5 h-5 text-rose-500" />
+                              <FileText className="w-5 h-5 text-rose-500 dark:text-rose-400" />
                             ) : row.sourceArchive ? (
-                              <FileArchive className="w-5 h-5 text-amber-600" />
+                              <FileArchive className="w-5 h-5 text-[#D9A441]" />
                             ) : (
-                              <FileText className="w-5 h-5 text-slate-500" />
+                              <FileText className="w-5 h-5 ck-text-muted" />
                             )}
                           </button>
-                          <div className="min-w-0 max-w-[125px]">
+                          <div className="min-w-0 max-w-[130px]">
                             <div
-                              className="text-xs font-semibold text-[#0A1832] truncate"
+                              className="text-xs font-semibold ck-text-main truncate"
                               title={row.archivePath ? `${row.parentFileName} / ${row.archivePath}` : row.fileName}
                             >
                               {row.fileName}
                             </div>
-                            <div className="text-[10px] text-slate-400 flex items-center gap-1 flex-wrap">
+                            <div className="text-[10px] ck-text-muted flex items-center gap-1 flex-wrap">
                               <span>{formatBytes(row.sizeBytes)}</span>
                               {row.pageNumber !== null && (
-                                <span className="px-1 rounded bg-slate-100 text-slate-600 font-semibold">
+                                <span className="px-1 rounded bg-[var(--ck-surface-2)] border ck-border-hairline ck-text-main font-mono font-semibold">
                                   p.{row.pageNumber}
                                 </span>
                               )}
                             </div>
                             {row.status === 'uploading' && (
-                              <div className="mt-1 w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                              <div className="mt-1 w-full h-1.5 bg-[var(--ck-surface-3)] rounded-full overflow-hidden">
                                 <div
                                   className="h-full bg-[#D9A441] transition-all duration-150"
                                   style={{ width: `${row.uploadProgress}%` }}
@@ -1860,66 +2039,86 @@ export function AllFilesDataSection() {
 
                       {/* Col 3: PASSPORT / IQAMA / NATIONAL ID */}
                       <td className="py-3 px-4">
-                        <div className="space-y-1">
-                          <div className="inline-flex items-center gap-1.5">
-                            <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-100 text-emerald-900 font-mono text-xs font-semibold">
-                              {row.idNumber || '-'}
-                            </span>
-                            {row.idNumber && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleCopyCellValue(`cell:id:${row.rowId}`, row, 'idNumber')
-                                }
-                                title="Copy ID number"
-                                aria-label="Copy ID number"
-                                className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-[#0A1832] transition cursor-pointer"
+                        {isBusy && !row.idNumber ? (
+                          <div
+                            className="h-6 w-28 rounded-md bg-[var(--ck-surface-3)] animate-pulse"
+                            aria-label="Extracting ID number"
+                          />
+                        ) : (
+                          <div className="space-y-1">
+                            <div className="inline-flex items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center px-2.5 py-1 rounded-md font-mono text-xs font-semibold ${
+                                  row.idNumber
+                                    ? 'ck-gold-tint'
+                                    : 'ck-surface-recessed ck-text-muted'
+                                }`}
                               >
-                                {copiedKey === `cell:id:${row.rowId}` ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
+                                {row.idNumber || '-'}
+                              </span>
+                              {row.idNumber && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleCopyCellValue(`cell:id:${row.rowId}`, row, 'idNumber')
+                                  }
+                                  title="Copy ID number"
+                                  aria-label="Copy ID number"
+                                  className="p-1 rounded-md hover:bg-[var(--ck-surface-2)] ck-text-muted hover:text-[var(--ck-text)] transition cursor-pointer"
+                                >
+                                  {copiedKey === `cell:id:${row.rowId}` ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+
+                            {row.idType === 'passport' && row.mrzMismatch && row.mrzDocumentNumber && (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span
+                                  className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300 dark:border dark:border-rose-500/30"
+                                  title={row.warnings?.join('; ')}
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  MRZ mismatch ({row.mrzDocumentNumber})
+                                </span>
+                              </div>
+                            )}
+
+                            {row.status === 'done' && row.unclearFields?.includes('id_number') && (
+                              <div>
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 dark:border dark:border-amber-500/30">
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  Unclear ID — review
+                                </span>
+                              </div>
                             )}
                           </div>
-
-                          {row.idType === 'passport' && row.mrzMismatch && row.mrzDocumentNumber && (
-                            <div className="flex items-center gap-1 flex-wrap">
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800"
-                                title={row.warnings?.join('; ')}
-                              >
-                                <AlertTriangle className="w-2.5 h-2.5" />
-                                MRZ mismatch ({row.mrzDocumentNumber})
-                              </span>
-                            </div>
-                          )}
-
-                          {row.status === 'done' && row.unclearFields?.includes('id_number') && (
-                            <div>
-                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                                <AlertTriangle className="w-2.5 h-2.5" />
-                                Unclear ID — review
-                              </span>
-                            </div>
-                          )}
-                        </div>
+                        )}
                       </td>
 
                       {/* Col 4: NATIONALITY */}
                       <td className="py-3 px-4">
-                        <ExtractNationalityCell
-                          row={row}
-                          copiedKey={copiedKey}
-                          onCopy={() =>
-                            handleCopyCellValue(
-                              `cell:nat:${row.rowId}`,
-                              row,
-                              'nationality'
-                            )
-                          }
-                        />
+                        {isBusy && !row.nationality ? (
+                          <div
+                            className="h-5 w-24 rounded-md bg-[var(--ck-surface-3)] animate-pulse"
+                            aria-label="Extracting nationality"
+                          />
+                        ) : (
+                          <ExtractNationalityCell
+                            row={row}
+                            copiedKey={copiedKey}
+                            onCopy={() =>
+                              handleCopyCellValue(
+                                `cell:nat:${row.rowId}`,
+                                row,
+                                'nationality'
+                              )
+                            }
+                          />
+                        )}
                       </td>
 
                       {/* Col 5: ACTIONS */}
@@ -1928,7 +2127,7 @@ export function AllFilesDataSection() {
                           <div className="inline-flex items-center gap-1.5">
                             {/* Per-row status + timer */}
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${statusInfo.badgeClass}`}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold font-mono tabular-nums ${statusInfo.badgeClass}`}
                               title={row.errorMessage ?? undefined}
                             >
                               {(row.status === 'uploading' || row.status === 'extracting') && (
@@ -1942,7 +2141,7 @@ export function AllFilesDataSection() {
                               <button
                                 type="button"
                                 onClick={() => handleRequestReextract(row, false)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-800 dark:text-rose-200 text-xs font-bold cursor-pointer"
                               >
                                 <RefreshCw className="w-3 h-3" />
                                 <span>Retry</span>
@@ -1953,16 +2152,16 @@ export function AllFilesDataSection() {
                               type="button"
                               onClick={() => handleCopyRow(row)}
                               disabled={isBusy}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-[#0A1832] shadow-2xs transition cursor-pointer disabled:opacity-40"
+                              className="ck-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-40"
                             >
                               {copiedKey === `row:${row.rowId}` ? (
                                 <>
-                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                   <span>Copied</span>
                                 </>
                               ) : (
                                 <>
-                                  <Copy className="w-3.5 h-3.5 text-slate-500" />
+                                  <Copy className="w-3.5 h-3.5 ck-text-muted" />
                                   <span>Copy</span>
                                 </>
                               )}
@@ -1974,7 +2173,7 @@ export function AllFilesDataSection() {
                               disabled={isBusy || (!row.fileId && !localFilesByJobIdRef.current.has(row.jobId))}
                               title="Re-extract this file"
                               aria-label="Re-extract file"
-                              className="p-1.5 rounded-lg border border-transparent text-slate-600 hover:text-[#0A1832] hover:bg-slate-100 transition cursor-pointer disabled:opacity-40"
+                              className="p-1.5 rounded-lg ck-text-muted hover:text-[var(--ck-text)] hover:bg-[var(--ck-surface-2)] transition cursor-pointer disabled:opacity-40"
                             >
                               <RefreshCw className={`w-4 h-4 ${isBusy ? 'animate-spin' : ''}`} />
                             </button>
@@ -1985,7 +2184,7 @@ export function AllFilesDataSection() {
                               disabled={isBusy}
                               title="Edit extracted fields"
                               aria-label="Edit row"
-                              className="p-1.5 rounded-lg text-slate-600 hover:text-[#0A1832] hover:bg-slate-100 transition cursor-pointer disabled:opacity-40"
+                              className="p-1.5 rounded-lg ck-text-muted hover:text-[var(--ck-text)] hover:bg-[var(--ck-surface-2)] transition cursor-pointer disabled:opacity-40"
                             >
                               <Pencil className="w-4 h-4" />
                             </button>
@@ -1995,22 +2194,24 @@ export function AllFilesDataSection() {
                               onClick={() => setDeleteConfirmRow(row)}
                               title="Delete row and file"
                               aria-label="Delete row"
-                              className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                              className="p-1.5 rounded-lg text-rose-500 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-200 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
 
-                          <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                            {row.modelUsed && <span>{getShortModelBadge(row.modelUsed)}</span>}
+                          <div className="flex items-center gap-2 text-[10px] ck-text-muted">
+                            {row.modelUsed && (
+                              <span className="font-mono">{getShortModelBadge(row.modelUsed)}</span>
+                            )}
                             {row.manuallyEdited && (
-                              <span className="px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 font-semibold">
+                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300 font-semibold">
                                 Edited
                               </span>
                             )}
                             {row.status === 'done' && row.needsReview && (
                               <span
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-500/15 dark:text-amber-300 font-semibold"
                                 title={row.warnings?.join('\n') || 'Flagged for manual review'}
                               >
                                 <AlertTriangle className="w-2.5 h-2.5" />
@@ -2018,7 +2219,10 @@ export function AllFilesDataSection() {
                               </span>
                             )}
                             {row.status === 'failed' && row.errorMessage && (
-                              <span className="text-rose-600 max-w-[180px] truncate" title={row.errorMessage}>
+                              <span
+                                className="text-rose-600 dark:text-rose-400 max-w-[180px] truncate"
+                                title={row.errorMessage}
+                              >
                                 {row.errorMessage}
                               </span>
                             )}
@@ -2030,8 +2234,8 @@ export function AllFilesDataSection() {
                                   onClick={() => handleRequestReextract(row, true)}
                                   className={`underline font-semibold cursor-pointer ${
                                     row.status === 'failed' || !row.name || !row.idNumber
-                                      ? 'text-rose-700 hover:text-rose-900'
-                                      : 'text-slate-500 hover:text-[#0A1832]'
+                                      ? 'text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-200'
+                                      : 'ck-text-muted hover:text-[var(--ck-text)]'
                                   }`}
                                 >
                                   Try next model
@@ -2042,26 +2246,76 @@ export function AllFilesDataSection() {
                       </td>
                     </tr>
                   );
-                })
+                })}
+                </tbody>
               )}
-            </tbody>
-          </table>
+            </table>
+          </div>
+
+          {rows.length === 0 && (
+            <div className="py-12 px-4 text-center">
+              <div className="max-w-md mx-auto space-y-3">
+                <div className="w-11 h-11 rounded-2xl ck-surface-recessed flex items-center justify-center mx-auto text-[#D9A441]">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <div className="text-sm font-extrabold font-display ck-text-main">
+                    No documents processed yet
+                  </div>
+                  <p className="text-xs ck-text-muted">
+                    Upload images, PDFs, ZIP archives, or Office files above to extract Name, ID Number, and Nationality automatically.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="ck-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Choose Documents</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHomeSection('generate');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="ck-btn-secondary inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-[#D9A441]" />
+                    <span>Switch to QR Pass</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
+
+        {rows.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] ck-text-muted">
+            <span>
+              Showing <strong className="ck-text-main font-mono">{rows.length}</strong> extracted record(s) &middot;{' '}
+              <strong className="ck-text-main font-mono">{dedupSummary.uniqueIdCount}</strong> unique IDs
+            </span>
+            <span>Click any thumbnail to inspect the source image or column icon to copy vertically.</span>
+          </div>
+        )}
       </div>
 
       {/* Inline Edit Modal */}
       {editingRow && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveEdit}
-            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-5 space-y-4"
+            className="ck-card w-full max-w-md p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-[#0A1832]">Edit Extracted Data</h3>
+              <h3 className="text-base font-extrabold font-display ck-text-main">Edit Extracted Data</h3>
               <button
                 type="button"
                 onClick={() => setEditingRow(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="p-1 rounded-lg ck-text-muted hover:text-[var(--ck-text)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2069,7 +2323,7 @@ export function AllFilesDataSection() {
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                <label className="block text-xs font-semibold ck-text-muted mb-1">
                   Full Name
                 </label>
                 <input
@@ -2077,13 +2331,13 @@ export function AllFilesDataSection() {
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
                   placeholder="e.g. Muhammad Ali Khan"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm text-[#0A1832] outline-none focus:border-[#0A1832]"
+                  className="ck-input w-full px-3 py-2 text-sm"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  <label className="block text-xs font-semibold ck-text-muted mb-1">
                     ID Number
                   </label>
                   <input
@@ -2091,17 +2345,17 @@ export function AllFilesDataSection() {
                     value={editIdNumber}
                     onChange={(e) => setEditIdNumber(e.target.value)}
                     placeholder="e.g. AB1234567"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-sm text-[#0A1832] outline-none focus:border-[#0A1832]"
+                    className="ck-input w-full px-3 py-2 font-mono text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  <label className="block text-xs font-semibold ck-text-muted mb-1">
                     ID Type
                   </label>
                   <select
                     value={editIdType}
                     onChange={(e) => setEditIdType(e.target.value as ExtractedIdType | '')}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white text-[#0A1832] outline-none focus:border-[#0A1832]"
+                    className="ck-input w-full px-3 py-2 text-sm bg-[var(--ck-surface-2)]"
                   >
                     <option value="">Auto / None</option>
                     <option value="passport">Passport</option>
@@ -2113,7 +2367,7 @@ export function AllFilesDataSection() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                <label className="block text-xs font-semibold ck-text-muted mb-1">
                   Nationality / Country
                 </label>
                 <input
@@ -2121,7 +2375,7 @@ export function AllFilesDataSection() {
                   value={editNationality}
                   onChange={(e) => setEditNationality(e.target.value)}
                   placeholder="e.g. Pakistan"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm text-[#0A1832] outline-none focus:border-[#0A1832]"
+                  className="ck-input w-full px-3 py-2 text-sm"
                 />
               </div>
             </div>
@@ -2130,13 +2384,13 @@ export function AllFilesDataSection() {
               <button
                 type="button"
                 onClick={() => setEditingRow(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                className="ck-btn-secondary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-[#0A1832] hover:bg-[#13294B] text-white text-xs font-bold cursor-pointer"
+                className="ck-btn-primary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
               >
                 Save Changes
               </button>
@@ -2147,18 +2401,20 @@ export function AllFilesDataSection() {
 
       {/* Delete Confirmation Modal */}
       {deleteConfirmRow && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-5 space-y-4">
-            <h3 className="text-base font-extrabold text-[#0A1832]">Delete File &amp; Row?</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              This will remove <strong>{deleteConfirmRow.fileName}</strong> from the table and delete
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="ck-card w-full max-w-sm p-5 space-y-4">
+            <h3 className="text-base font-extrabold font-display ck-text-main">
+              Delete File &amp; Row?
+            </h3>
+            <p className="text-xs ck-text-muted leading-relaxed">
+              This will remove <strong className="ck-text-main">{deleteConfirmRow.fileName}</strong> from the table and delete
               its temporary uploaded file.
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setDeleteConfirmRow(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                className="ck-btn-secondary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
@@ -2176,18 +2432,20 @@ export function AllFilesDataSection() {
 
       {/* Manual Edit Overwrite Confirmation on Re-extract */}
       {reextractConfirm && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-5 space-y-4">
-            <h3 className="text-base font-extrabold text-[#0A1832]">Overwrite Manual Edits?</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              You manually edited <strong>{reextractConfirm.row.fileName}</strong>. Re-extracting
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="ck-card w-full max-w-sm p-5 space-y-4">
+            <h3 className="text-base font-extrabold font-display ck-text-main">
+              Overwrite Manual Edits?
+            </h3>
+            <p className="text-xs ck-text-muted leading-relaxed">
+              You manually edited <strong className="ck-text-main">{reextractConfirm.row.fileName}</strong>. Re-extracting
               with AI will replace your manual changes. Continue?
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setReextractConfirm(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                className="ck-btn-secondary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
@@ -2198,7 +2456,7 @@ export function AllFilesDataSection() {
                   setReextractConfirm(null);
                   void triggerReextract(target.row, target.tryNextModel);
                 }}
-                className="px-4 py-2 rounded-xl bg-[#0A1832] hover:bg-[#13294B] text-white text-xs font-bold cursor-pointer"
+                className="ck-btn-primary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
               >
                 Re-extract
               </button>
@@ -2210,24 +2468,24 @@ export function AllFilesDataSection() {
       {/* Quick Thumbnail Preview Modal */}
       {previewModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setPreviewModal(null)}
         >
           <div
-            className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-xl w-full p-4 space-y-3"
+            className="ck-card max-w-xl w-full p-4 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-bold text-[#0A1832] truncate">{previewModal.title}</span>
+              <span className="text-sm font-bold ck-text-main truncate">{previewModal.title}</span>
               <button
                 type="button"
                 onClick={() => setPreviewModal(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="p-1 rounded-lg ck-text-muted hover:text-[var(--ck-text)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-center min-h-[220px]">
+            <div className="ck-surface-recessed rounded-xl p-4 flex items-center justify-center min-h-[220px]">
               {previewModal.url ? (
                 <img
                   src={previewModal.url}
@@ -2235,8 +2493,8 @@ export function AllFilesDataSection() {
                   className="max-h-[70vh] w-auto object-contain rounded-lg"
                 />
               ) : (
-                <div className="text-xs text-slate-500 text-center space-y-2">
-                  <FileText className="w-8 h-8 mx-auto text-slate-400" />
+                <div className="text-xs ck-text-muted text-center space-y-2">
+                  <FileText className="w-8 h-8 mx-auto opacity-60" />
                   <div>Preview thumbnail unavailable for this document format.</div>
                 </div>
               )}

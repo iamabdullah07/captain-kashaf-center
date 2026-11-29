@@ -1,17 +1,363 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
     --brand-navy: #0A1832;
-    --brand-navy-light: #13294B;
+    --brand-navy-light: #12264A;
     --brand-gold: #D9A441;
-    --brand-gold-soft: #FEF3C7;
+    --brand-gold-text: #8F620B;
+    --brand-gold-soft: #FBF3DE;
+    --brand-gold-border: rgba(217, 164, 65, 0.35);
+
+    --ck-canvas: #F6F8FC;
+    --ck-canvas-desk: #E9EDF5;
+    --ck-surface: #FFFFFF;
+    --ck-surface-2: #F1F4FA;
+    --ck-surface-3: #E6ECF7;
+    --ck-text: #0F1B33;
+    --ck-text-muted: #5B677D;
+    --ck-border: #E4E9F2;
+    --ck-border-strong: #CBD5E1;
+
+    --ck-shadow-card: 0 1px 3px rgba(10, 24, 50, 0.04), 0 8px 24px -6px rgba(10, 24, 50, 0.06);
+    --ck-shadow-elevated: 0 16px 36px -8px rgba(10, 24, 50, 0.12);
+  }
+
+  .dark {
+    --brand-navy: #0D1B35;
+    --brand-navy-light: #16294A;
+    --brand-gold: #E8B94F;
+    --brand-gold-text: #E8B94F;
+    --brand-gold-soft: rgba(232, 185, 79, 0.12);
+    --brand-gold-border: rgba(232, 185, 79, 0.28);
+
+    --ck-canvas: #07080B;
+    --ck-canvas-desk: #0B0D12;
+    --ck-surface: #0F1115;
+    --ck-surface-2: #161920;
+    --ck-surface-3: #1E232D;
+    --ck-text: #F5F1E8;
+    --ck-text-muted: #9A9AA5;
+    --ck-border: #23262F;
+    --ck-border-strong: #323744;
+
+    --ck-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 28px -8px rgba(0, 0, 0, 0.55);
+    --ck-shadow-elevated: 0 20px 48px -10px rgba(0, 0, 0, 0.75);
+  }
+
+  html {
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--ck-canvas);
+    color: var(--ck-text);
   }
 
   body {
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: linear-gradient(180deg, #F8FAFC 0%, #EFF4FA 100%);
+    background-color: var(--ck-canvas);
+    color: var(--ck-text);
     min-height: 100vh;
-    color: #0A1832;
+    transition: background-color 200ms ease, color 200ms ease;
   }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: Manrope, Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  code, pre, .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+/* Executive Sovereign Design System Utility Surfaces */
+.ck-card {
+  background-color: var(--ck-surface);
+  border: 1px solid var(--ck-border);
+  border-radius: 20px;
+  box-shadow: var(--ck-shadow-card);
+}
+
+.ck-card-compact {
+  background-color: var(--ck-surface);
+  border: 1px solid var(--ck-border);
+  border-radius: 16px;
+  box-shadow: var(--ck-shadow-card);
+}
+
+.ck-surface-recessed {
+  background-color: var(--ck-surface-2);
+  border: 1px solid var(--ck-border);
+}
+
+.ck-canvas-desk {
+  background-color: var(--ck-canvas-desk);
+  background-image: radial-gradient(color-mix(in srgb, var(--ck-text) 10%, transparent) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.ck-input {
+  background-color: var(--ck-surface-2);
+  border: 1px solid var(--ck-border);
+  color: var(--ck-text);
+  border-radius: 12px;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.ck-input::placeholder {
+  color: var(--ck-text-muted);
+  opacity: 0.75;
+}
+
+.ck-input:focus {
+  outline: none;
+  border-color: var(--brand-gold);
+  box-shadow: 0 0 0 3px var(--brand-gold-soft);
+  background-color: var(--ck-surface);
+}
+
+.ck-btn-primary {
+  background-color: #0A1832;
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+
+.ck-btn-primary:hover:not(:disabled) {
+  background-color: #12264A;
+  box-shadow: 0 6px 20px -4px rgba(10, 24, 50, 0.25);
+}
+
+.dark .ck-btn-primary {
+  background: linear-gradient(135deg, #E8B94F 0%, #C9902B 100%);
+  color: #0B0B0F;
+  border: 1px solid rgba(232, 185, 79, 0.45);
+}
+
+.dark .ck-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #F0C664 0%, #D9A441 100%);
+  box-shadow: 0 0 20px rgba(232, 185, 79, 0.35);
+}
+
+.ck-btn-primary:disabled {
+  background: var(--ck-surface-3);
+  color: var(--ck-text-muted);
+  border-color: var(--ck-border);
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+
+.ck-btn-secondary {
+  background-color: var(--ck-surface);
+  color: var(--ck-text);
+  border: 1px solid var(--ck-border);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.ck-btn-secondary:hover:not(:disabled) {
+  background-color: var(--ck-surface-2);
+  border-color: var(--brand-gold-border);
+}
+
+.ck-gold-text {
+  color: var(--brand-gold-text);
+}
+
+.ck-gold-tint {
+  background-color: var(--brand-gold-soft);
+  border: 1px solid var(--brand-gold-border);
+  color: var(--brand-gold-text);
+}
+
+.ck-text-main {
+  color: var(--ck-text);
+}
+
+.ck-text-muted {
+  color: var(--ck-text-muted);
+}
+
+.ck-border-hairline {
+  border-color: var(--ck-border);
+}
+
+/* ============================================================================
+ * Royal Command Admin Design System (.rc-shell)
+ * Supports Light (Royal Navy & Polished Gold) and Dark (Midnight Navy & Radiant Gold)
+ * ============================================================================ */
+.rc-shell {
+  --rc-canvas: #f5f6fa;
+  --rc-surface-lowest: #ffffff;
+  --rc-surface-low: #ffffff;
+  --rc-surface: #ffffff;
+  --rc-surface-high: #eef1f8;
+  --rc-surface-highest: #e2e8f4;
+  --rc-text: #0f1b33;
+  --rc-text-muted: #64748b;
+  --rc-text-variant: #475569;
+  --rc-gold: #c9902b;
+  --rc-gold-bright: #d9a441;
+  --rc-gold-soft: rgba(217, 164, 65, 0.14);
+  --rc-gold-border: rgba(217, 164, 65, 0.35);
+  --rc-on-gold: #ffffff;
+  --rc-navy: #0a1832;
+  --rc-border: #e2e7f0;
+  --rc-border-strong: #cbd5e1;
+  --rc-tertiary: #1d4ed8;
+  --rc-tertiary-soft: rgba(37, 99, 235, 0.1);
+  --rc-success: #059669;
+  --rc-success-soft: rgba(16, 185, 129, 0.12);
+  --rc-danger: #dc2626;
+  --rc-danger-soft: rgba(220, 38, 38, 0.11);
+  --rc-shadow-card: 0 1px 3px rgba(10, 24, 50, 0.05), 0 12px 28px -8px rgba(10, 24, 50, 0.08);
+  --rc-shadow-elevated: 0 20px 44px -10px rgba(10, 24, 50, 0.16);
+  background-color: var(--rc-canvas);
+  color: var(--rc-text);
+}
+
+.dark .rc-shell {
+  --rc-canvas: #0c1322;
+  --rc-surface-lowest: #070e1d;
+  --rc-surface-low: #151b2b;
+  --rc-surface: #191f2f;
+  --rc-surface-high: #232a3a;
+  --rc-surface-highest: #2e3445;
+  --rc-text: #dce2f8;
+  --rc-text-muted: #93a0bc;
+  --rc-text-variant: #b9c6e8;
+  --rc-gold: #ffd682;
+  --rc-gold-bright: #efc055;
+  --rc-gold-soft: rgba(232, 185, 79, 0.14);
+  --rc-gold-border: rgba(232, 185, 79, 0.3);
+  --rc-on-gold: #261a00;
+  --rc-navy: #0a1832;
+  --rc-border: rgba(31, 49, 87, 0.85);
+  --rc-border-strong: rgba(78, 96, 134, 0.55);
+  --rc-tertiary: #ccdcff;
+  --rc-tertiary-soft: rgba(159, 192, 255, 0.14);
+  --rc-success: #34d399;
+  --rc-success-soft: rgba(52, 211, 153, 0.14);
+  --rc-danger: #ffb4ab;
+  --rc-danger-soft: rgba(147, 0, 10, 0.38);
+  --rc-shadow-card: inset 0 1px 0 0 rgba(255, 255, 255, 0.04), 0 10px 30px -10px rgba(0, 0, 0, 0.55);
+  --rc-shadow-elevated: 0 22px 52px -12px rgba(0, 0, 0, 0.78);
+}
+
+.font-editorial {
+  font-family: "Newsreader", Georgia, Cambria, "Times New Roman", serif;
+  font-optical-sizing: auto;
+}
+
+.rc-label-caps {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.rc-card {
+  background-color: var(--rc-surface);
+  border: 1px solid var(--rc-border);
+  border-radius: 18px;
+  box-shadow: var(--rc-shadow-card);
+}
+
+.rc-card-low {
+  background-color: var(--rc-surface-low);
+  border: 1px solid var(--rc-border);
+  border-radius: 18px;
+  box-shadow: var(--rc-shadow-card);
+}
+
+.rc-surface-high {
+  background-color: var(--rc-surface-high);
+  border: 1px solid var(--rc-border);
+}
+
+.rc-surface-lowest {
+  background-color: var(--rc-surface-lowest);
+  border: 1px solid var(--rc-border);
+}
+
+.rc-glass-header {
+  background-color: color-mix(in srgb, var(--rc-surface-lowest) 88%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--rc-border);
+}
+
+.rc-hero-band {
+  background: linear-gradient(135deg, #0a1832 0%, #15274d 50%, #1b3568 100%);
+  border: 1px solid rgba(232, 185, 79, 0.2);
+  border-radius: 18px;
+  box-shadow: 0 20px 44px -12px rgba(5, 11, 26, 0.55), inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+.rc-input {
+  background-color: var(--rc-surface-high);
+  border: 1px solid var(--rc-border);
+  color: var(--rc-text);
+  border-radius: 12px;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.rc-input::placeholder {
+  color: var(--rc-text-muted);
+  opacity: 0.72;
+}
+
+.rc-input:focus {
+  outline: none;
+  border-color: var(--rc-gold-bright);
+  box-shadow: 0 0 0 3px var(--rc-gold-soft);
+  background-color: var(--rc-surface);
+}
+
+.rc-btn-gold {
+  background: linear-gradient(135deg, #ffd682 0%, #e8b94f 52%, #c9902b 100%);
+  color: #1c1300;
+  font-weight: 700;
+  border: 1px solid rgba(255, 214, 130, 0.45);
+  box-shadow: 0 6px 18px -4px rgba(201, 144, 43, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  transition: transform 150ms ease, filter 150ms ease, box-shadow 150ms ease;
+}
+
+.rc-btn-gold:hover:not(:disabled) {
+  filter: brightness(1.05);
+  box-shadow: 0 8px 22px -4px rgba(232, 185, 79, 0.45);
+}
+
+.rc-btn-gold:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.rc-btn-gold:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rc-btn-ghost {
+  background-color: var(--rc-surface-high);
+  color: var(--rc-text);
+  border: 1px solid var(--rc-border);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.rc-btn-ghost:hover:not(:disabled) {
+  background-color: var(--rc-surface-highest);
+  border-color: var(--rc-gold-border);
+}
+
+.rc-btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rc-drawer {
+  background-color: color-mix(in srgb, var(--rc-surface-low) 95%, transparent);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border-left: 1px solid var(--rc-border-strong);
+  box-shadow: -16px 0 56px rgba(0, 0, 0, 0.45);
 }

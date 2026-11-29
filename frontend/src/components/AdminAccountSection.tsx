@@ -17,7 +17,7 @@ interface AdminAccountSectionProps {
   onSessionExpired: () => void;
 }
 
-/** Owner Account & Sessions tab: password change (min 8 chars + visibility toggle) and session management. */
+/** Owner Account & Sessions tab: password change and active session management. */
 export function AdminAccountSection({
   ownerEmail,
   refreshNonce,
@@ -136,23 +136,26 @@ export function AdminAccountSection({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Change Password */}
       <form
         onSubmit={handleChangePassword}
-        className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-xs self-start"
+        className="lg:col-span-5 rc-card p-6 space-y-4"
       >
-        <div className="flex items-center gap-2 font-bold text-[#0A1832]">
-          <KeyRound className="w-4 h-4 text-[#D9A441]" />
-          <span>Change Owner Password</span>
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[var(--rc-gold-soft)] border border-[var(--rc-gold-border)] text-[var(--rc-gold)] flex items-center justify-center shrink-0">
+            <KeyRound className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="font-editorial text-xl font-medium text-[var(--rc-text)]">
+              Change Owner Password
+            </h3>
+            <p className="text-xs text-[var(--rc-text-muted)] font-mono">{ownerEmail}</p>
+          </div>
         </div>
 
-        <p className="text-xs text-slate-500">
-          Account: <strong className="text-[#0A1832]">{ownerEmail}</strong>
-        </p>
-
-        <div>
-          <label htmlFor="acc-current-pw" className="block text-xs font-semibold text-slate-600 mb-1.5">
+        <div className="space-y-1.5">
+          <label htmlFor="acc-current-pw" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
             Current Password
           </label>
           <PasswordInput
@@ -161,11 +164,12 @@ export function AdminAccountSection({
             autoComplete="current-password"
             value={currentPassword}
             onChange={(e) => setCurrentPassword(e.target.value)}
+            className="rc-input"
           />
         </div>
 
-        <div>
-          <label htmlFor="acc-new-pw" className="block text-xs font-semibold text-slate-600 mb-1.5">
+        <div className="space-y-1.5">
+          <label htmlFor="acc-new-pw" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
             New Password (min {MIN_ADMIN_PASSWORD_LENGTH} characters)
           </label>
           <PasswordInput
@@ -175,11 +179,12 @@ export function AdminAccountSection({
             autoComplete="new-password"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
+            className="rc-input"
           />
         </div>
 
-        <div>
-          <label htmlFor="acc-confirm-pw" className="block text-xs font-semibold text-slate-600 mb-1.5">
+        <div className="space-y-1.5">
+          <label htmlFor="acc-confirm-pw" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
             Confirm New Password
           </label>
           <PasswordInput
@@ -189,15 +194,16 @@ export function AdminAccountSection({
             autoComplete="new-password"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
+            className="rc-input"
           />
         </div>
 
-        <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+        <label className="flex items-center gap-2 text-xs text-[var(--rc-text-muted)] cursor-pointer pt-1">
           <input
             type="checkbox"
             checked={revokeOthers}
             onChange={(e) => setRevokeOthers(e.target.checked)}
-            className="rounded border-slate-300 accent-[#0A1832]"
+            className="w-4 h-4 rounded accent-[#D9A441] cursor-pointer"
           />
           <span>Sign out all other devices after changing password</span>
         </label>
@@ -205,20 +211,24 @@ export function AdminAccountSection({
         <button
           type="submit"
           disabled={changingPassword}
-          className="w-full py-2.5 px-4 rounded-xl bg-[#0A1832] hover:bg-[#13294B] text-white font-bold text-sm cursor-pointer disabled:opacity-50"
+          className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer"
         >
           {changingPassword ? 'Updating Password...' : 'Update Owner Password'}
         </button>
       </form>
 
       {/* Active Sessions */}
-      <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-xs">
+      <div className="lg:col-span-7 rc-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-[#D9A441]" />
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[var(--rc-surface-high)] border border-[var(--rc-border)] text-[var(--rc-gold)] flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
             <div>
-              <h3 className="font-bold text-[#0A1832] text-sm">Active Admin Sessions</h3>
-              <p className="text-[11px] text-slate-500">
+              <h3 className="font-editorial text-xl font-medium text-[var(--rc-text)]">
+                Active Admin Sessions
+              </h3>
+              <p className="text-xs text-[var(--rc-text-muted)]">
                 Review active sessions and revoke access immediately if needed.
               </p>
             </div>
@@ -231,7 +241,7 @@ export function AdminAccountSection({
               onClick={() => void loadSessions()}
               title="Refresh sessions"
               aria-label="Refresh active sessions"
-              className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+              className="rc-btn-ghost p-2 rounded-xl cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingSessions ? 'animate-spin' : ''}`} />
             </button>
@@ -239,7 +249,7 @@ export function AdminAccountSection({
               type="button"
               disabled={sessions.length <= 1}
               onClick={() => setConfirmRevokeAll('others')}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-[#0A1832] text-xs font-bold text-[#0A1832] cursor-pointer disabled:opacity-40"
+              className="rc-btn-ghost px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
             >
               Sign Out Other Devices
             </button>
@@ -247,7 +257,7 @@ export function AdminAccountSection({
               type="button"
               disabled={sessions.length === 0}
               onClick={() => setConfirmRevokeAll('everywhere')}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-45"
             >
               <LogOut className="w-3.5 h-3.5" />
               Log Out Everywhere
@@ -259,29 +269,32 @@ export function AdminAccountSection({
           {loadingSessions && sessions.length === 0 ? (
             <div className="space-y-2 animate-pulse">
               {[1, 2].map((n) => (
-                <div key={n} className="h-16 bg-slate-100 rounded-xl" />
+                <div key={n} className="h-16 bg-[var(--rc-surface-high)] rounded-xl" />
               ))}
             </div>
           ) : sessions.length === 0 ? (
-            <p className="text-slate-400 py-8 text-center">No active sessions found.</p>
+            <p className="text-[var(--rc-text-muted)] py-8 text-center">No active sessions found.</p>
           ) : (
             sessions.map((s) => (
               <div
                 key={s.sessionId}
-                className="border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                className="border border-[var(--rc-border)] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 bg-[var(--rc-surface-low)] hover:border-[var(--rc-border-strong)] transition-colors"
               >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <Laptop className="w-4 h-4 text-[#D9A441] mt-0.5 shrink-0" />
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-[var(--rc-surface-high)] flex items-center justify-center text-[var(--rc-gold)] shrink-0">
+                    <Laptop className="w-4 h-4" />
+                  </div>
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-[#0A1832]">{s.label}</span>
+                      <span className="font-semibold text-[var(--rc-text)] text-sm">{s.label}</span>
                       {s.isCurrent && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-[#34D399] font-mono text-[10px] font-bold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-current" />
                           Current Session
                         </span>
                       )}
                     </div>
-                    <div className="text-slate-500">
+                    <div className="font-mono text-[11px] text-[var(--rc-text-muted)]">
                       Last active: {new Date(s.lastSeenAt).toLocaleString()} &middot; Expires:{' '}
                       {new Date(s.expiresAt).toLocaleDateString()}
                     </div>
@@ -291,7 +304,7 @@ export function AdminAccountSection({
                 <button
                   type="button"
                   onClick={() => void handleRevokeSingle(s)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-[#FFB4AB] hover:bg-rose-500/20 text-xs font-semibold cursor-pointer transition"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Revoke

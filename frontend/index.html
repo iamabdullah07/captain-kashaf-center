@@ -1,19 +1,37 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="scroll-smooth">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0A1832" />
     <meta
       name="description"
-      content="Captain Kashaf Center — Turn any link, image, document, or video into a crisp, scannable QR code."
+      content="Captain Kashaf Center — Turn any link, image, document, or text into a crisp, scannable QR code."
     />
     <link rel="icon" type="image/png" href="./favicon-ck.png" />
     <link rel="apple-touch-icon" href="./icons/icon-ck-192.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@600;700;800&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600;6..72,700&display=swap"
+      rel="stylesheet"
+    />
     <title>Captain Kashaf Center — QR Code Service</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('ckc_color_theme') || sessionStorage.getItem('ckc_color_theme');
+          if (saved === 'dark') {
+            document.documentElement.classList.add('dark');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#07080B');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-slate-50 text-[#0A1832] antialiased">
+  <body class="antialiased min-h-screen">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

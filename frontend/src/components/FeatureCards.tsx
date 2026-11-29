@@ -5,7 +5,7 @@ export function FeatureCards() {
     {
       icon: Zap,
       title: 'Instant & Fast',
-      desc: 'Upload and generate in seconds. Fast short-link redirects with zero waiting and no sign-up required.',
+      desc: 'Upload and generate in seconds with fast short-link redirects and zero sign-up required.',
     },
     {
       icon: Lock,
@@ -20,20 +20,30 @@ export function FeatureCards() {
   ];
 
   return (
-    <section className="max-w-5xl mx-auto px-4 sm:px-6 mt-12">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {cards.map(({ icon: Icon, title, desc }) => (
-          <div
-            key={title}
-            className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6 text-center hover:shadow-md transition"
-          >
-            <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200/80 text-[#D9A441] flex items-center justify-center mx-auto mb-4">
-              <Icon className="w-5 h-5" />
+    <section className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 mt-12">
+      <div className="ck-card p-5 sm:p-6">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-0 md:divide-x divide-[var(--ck-border)]">
+          {cards.map(({ icon: Icon, title, desc }, idx) => (
+            <div
+              key={title}
+              className={`flex items-start gap-3.5 ${
+                idx === 0 ? 'md:pr-6' : idx === 1 ? 'md:px-6' : 'md:pl-6'
+              }`}
+            >
+              <div className="w-11 h-11 rounded-xl ck-gold-tint flex items-center justify-center shrink-0">
+                <Icon className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-display text-sm sm:text-base font-bold ck-text-main">
+                  {title}
+                </h3>
+                <p className="mt-1 text-xs sm:text-[13px] ck-text-muted leading-relaxed">
+                  {desc}
+                </p>
+              </div>
             </div>
-            <h3 className="text-base font-bold text-[#0A1832] mb-2">{title}</h3>
-            <p className="text-sm text-slate-500 leading-relaxed">{desc}</p>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </section>
   );

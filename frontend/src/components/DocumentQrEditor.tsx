@@ -5,6 +5,8 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowRight,
+  ChevronRight,
   FilePenLine,
   FileText,
   Info,
@@ -168,7 +170,6 @@ export function DocumentQrEditor() {
           strictMargin: true,
         });
 
-        // Pass a copy (.slice()) because pdf.js transfers the ArrayBuffer to its worker thread
         const loadingTask = pdfjsLib.getDocument({ data: prepared.pdfBytes.slice() });
         const loadedPdf = await loadingTask.promise;
 
@@ -342,19 +343,51 @@ export function DocumentQrEditor() {
 
   if (!isEditorOpen) {
     return (
-      <section className="max-w-xl mx-auto px-4 sm:px-6">
-        <form
-          onSubmit={handleOpenDocument}
-          className="bg-white rounded-xl border border-slate-200/80 shadow-[0_8px_24px_-10px_rgba(10,24,50,0.08)] p-4 sm:p-5 space-y-4"
-        >
+      <section className="max-w-2xl mx-auto px-4 sm:px-6 pt-8 pb-4 space-y-5">
+        {/* Session Protocol Bar */}
+        <div className="ck-card-compact px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 font-mono text-[11px] ck-text-muted">
+            <span className="font-bold uppercase tracking-wider ck-text-main">Edit QR in File</span>
+            <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+            <span>Document Stamping</span>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3 font-mono text-[11px]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#0A1832] text-white dark:bg-[#E8B94F] dark:text-[#0B0B0F] font-semibold">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#D9A441] dark:bg-[#0B0B0F] animate-pulse" />
+              <span>1. Upload</span>
+            </span>
+            <ArrowRight className="w-3 h-3 ck-text-muted opacity-50" />
+            <span className="ck-text-muted">2. Place QR</span>
+            <ArrowRight className="w-3 h-3 ck-text-muted opacity-50" />
+            <span className="ck-text-muted">3. Download</span>
+          </div>
+        </div>
+
+        {/* Section Heading */}
+        <div className="text-center space-y-2">
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold ck-text-main tracking-tight">
+            Place a scannable QR code inside{' '}
+            <span className="ck-gold-text">any PDF or Word file</span>
+          </h1>
+          <p className="text-xs sm:text-sm ck-text-muted max-w-xl mx-auto">
+            Upload your document, drag and resize the vector QR on any page, and download a crisp
+            print-ready PDF.
+          </p>
+        </div>
+
+        {/* Upload Card */}
+        <form onSubmit={handleOpenDocument} className="ck-card p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded-full bg-[#0A1832] text-[#D9A441] flex items-center justify-center">
-                <FilePenLine className="w-3.5 h-3.5" />
+            <div className="flex items-center gap-3">
+              <span className="w-10 h-10 rounded-xl ck-gold-tint flex items-center justify-center shrink-0">
+                <FilePenLine className="w-5 h-5" />
               </span>
               <div>
-                <h2 className="text-sm font-bold text-[#0A1832]">Add QR to Document</h2>
-                <p className="text-[11px] text-slate-500">
+                <h2 className="font-display text-base font-bold ck-text-main">
+                  Add QR to Document
+                </h2>
+                <p className="text-xs ck-text-muted">
                   Place a QR code on any page and download the PDF.
                 </p>
               </div>
@@ -362,10 +395,10 @@ export function DocumentQrEditor() {
 
             {wordToPdfEnabled !== null && (
               <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                className={`font-mono text-[10px] font-bold px-2.5 py-1 rounded-full border ${
                   wordToPdfEnabled
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
+                    : 'ck-gold-tint'
                 }`}
               >
                 {wordToPdfEnabled ? 'PDF & Word Ready' : 'PDF Ready · Word Coming Soon'}
@@ -405,21 +438,23 @@ export function DocumentQrEditor() {
               setDragActive(false);
               void handleFilePicked(e.dataTransfer.files?.[0]);
             }}
-            className={`border-2 border-dashed rounded-xl p-4 text-center transition cursor-pointer ${
+            className={`border-2 border-dashed rounded-2xl p-6 text-center transition cursor-pointer ${
               dragActive
-                ? 'border-[#D9A441] bg-amber-50/40'
-                : 'border-slate-300 hover:border-[#D9A441] bg-slate-50/40'
+                ? 'border-[#D9A441] dark:border-[#E8B94F] bg-[var(--brand-gold-soft)]'
+                : 'border-[var(--brand-gold-border)] hover:border-[#D9A441] dark:hover:border-[#E8B94F] bg-[var(--ck-surface-2)]/70 hover:bg-[var(--ck-surface-2)]'
             }`}
           >
             {selectedFile ? (
-              <div className="flex items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-3 py-2 text-left">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="w-4 h-4 text-[#D9A441] shrink-0" />
+              <div className="flex items-center justify-between gap-3 bg-[var(--ck-surface)] border ck-border-hairline rounded-xl px-4 py-3 text-left shadow-xs">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl ck-gold-tint flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5" />
+                  </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#0A1832] truncate">
+                    <div className="text-xs sm:text-sm font-bold ck-text-main truncate">
                       {selectedFile.name}
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="font-mono text-[11px] ck-text-muted mt-0.5">
                       {formatBytes(selectedFile.size)} &middot;{' '}
                       {selectedKind === 'word' ? 'Word Document' : 'PDF Document'}
                     </div>
@@ -435,23 +470,23 @@ export function DocumentQrEditor() {
                     setError(null);
                   }}
                   aria-label="Remove selected document"
-                  className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                  className="p-1.5 rounded-full ck-text-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             ) : (
-              <div className="space-y-1.5 py-1">
-                <div className="w-9 h-9 rounded-xl bg-white border border-slate-200 shadow-xs flex items-center justify-center mx-auto text-[#0A1832]">
-                  <Upload className="w-4 h-4" />
+              <div className="space-y-2 py-2">
+                <div className="w-12 h-12 rounded-2xl ck-gold-tint flex items-center justify-center mx-auto">
+                  <Upload className="w-5 h-5" />
                 </div>
-                <div className="text-xs font-bold text-[#0A1832]">
+                <div className="font-display text-sm font-bold ck-text-main">
                   Click to choose a PDF or Word document
                 </div>
-                <div className="text-[11px] text-slate-500">
-                  or drag & drop here · up to {EDITABLE_DOC_RULES.maxLabel}
+                <div className="text-xs ck-text-muted">
+                  or drag &amp; drop here &middot; up to {EDITABLE_DOC_RULES.maxLabel}
                 </div>
-                <div className="text-[10px] text-slate-400">
+                <div className="font-mono text-[11px] ck-text-muted opacity-80">
                   Allowed: PDF, DOC, DOCX (PDF opens directly; Word converts to PDF)
                 </div>
               </div>
@@ -459,8 +494,8 @@ export function DocumentQrEditor() {
           </div>
 
           {selectedKind === 'word' && wordToPdfEnabled === false && (
-            <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 leading-relaxed">
-              <AlertTriangle className="w-3.5 h-3.5 text-[#D9A441] shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2.5 ck-gold-tint rounded-xl p-3 text-xs leading-relaxed">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
                 <strong>Word conversion coming soon:</strong> The live server does not have the
                 Word-to-PDF converter enabled yet. Please export or save your Word file as a{' '}
@@ -470,8 +505,8 @@ export function DocumentQrEditor() {
           )}
 
           {selectedKind === 'word' && wordToPdfEnabled !== false && (
-            <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 leading-relaxed">
-              <AlertTriangle className="w-3.5 h-3.5 text-[#D9A441] shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2.5 ck-gold-tint rounded-xl p-3 text-xs leading-relaxed">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
                 Your Word file will be converted to PDF. Fonts, tables or spacing may shift slightly,
                 and you will download a PDF.
@@ -479,33 +514,33 @@ export function DocumentQrEditor() {
             </div>
           )}
 
-          <div className="flex items-start gap-2 bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 text-[11px] text-slate-600 leading-relaxed">
-            <Info className="w-3.5 h-3.5 text-[#D9A441] shrink-0 mt-0.5" />
+          <div className="flex items-start gap-2.5 ck-surface-recessed rounded-xl p-3 text-xs ck-text-muted leading-relaxed">
+            <Info className="w-4 h-4 text-[#D9A441] dark:text-[#E8B94F] shrink-0 mt-0.5" />
             <div>
               <p>
                 Files are kept as long as storage is available; the oldest files may be removed when
                 the storage limit is reached.
               </p>
-              <p className="mt-0.5 text-slate-500">
+              <p className="mt-0.5">
                 Anyone who has the short link can open the file. Do not upload private or illegal
                 material.
               </p>
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+          <div className="space-y-2">
+            <label className="flex items-center gap-2.5 text-xs ck-text-muted cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={safeMargin}
                 onChange={(e) => setSafeMargin(e.target.checked)}
-                className="w-4 h-4 accent-[#D9A441] rounded shrink-0"
+                className="w-4 h-4 accent-[#D9A441] dark:accent-[#E8B94F] rounded shrink-0"
               />
               <span>Add a safe quiet margin (recommended for printing and scanning)</span>
             </label>
             {!safeMargin && (
-              <div className="flex items-center gap-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#D9A441]" />
+              <div className="flex items-center gap-2 text-[11px] ck-gold-tint rounded-xl px-3 py-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   Disabling the quiet margin can make some phone cameras struggle to detect the QR code.
                 </span>
@@ -515,13 +550,13 @@ export function DocumentQrEditor() {
 
           {preparing && (
             <div className="space-y-1.5">
-              <div className="flex justify-between text-xs font-semibold text-[#0A1832]">
+              <div className="flex justify-between text-xs font-semibold ck-text-main">
                 <span>{prepareStage || 'Preparing document...'}</span>
-                <span>{uploadProgress}%</span>
+                <span className="font-mono">{uploadProgress}%</span>
               </div>
-              <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div className="h-2.5 w-full bg-[var(--ck-surface-2)] rounded-full overflow-hidden border ck-border-hairline">
                 <div
-                  className="h-full bg-[#D9A441] transition-all duration-150"
+                  className="h-full bg-[#D9A441] dark:bg-[#E8B94F] transition-all duration-150"
                   style={{ width: `${uploadProgress}%` }}
                 />
               </div>
@@ -529,8 +564,8 @@ export function DocumentQrEditor() {
           )}
 
           {error && (
-            <div className="flex items-start gap-2 bg-rose-50 border border-rose-200 rounded-xl p-2.5 text-xs text-rose-700">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 bg-rose-500/10 border border-rose-500/25 rounded-xl p-3 text-xs text-rose-700 dark:text-rose-300">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
@@ -538,25 +573,21 @@ export function DocumentQrEditor() {
           <button
             type="submit"
             disabled={preparing || !selectedFile || wordBlockedByServer}
-            className={`w-full py-3 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition ${
-              !preparing && selectedFile && !wordBlockedByServer
-                ? 'bg-[#0A1832] hover:bg-[#13294B] text-white cursor-pointer shadow-sm'
-                : 'bg-slate-400 text-white cursor-not-allowed opacity-85'
-            }`}
+            className="ck-btn-primary w-full h-[52px] px-4 rounded-[14px] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
           >
             {preparing ? (
               <>
-                <Loader2 className="w-4 h-4 text-[#D9A441] animate-spin" />
+                <Loader2 className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
                 <span>{prepareStage || 'Opening Editor...'}</span>
               </>
             ) : selectedKind === 'word' ? (
               <>
-                <FilePenLine className="w-4 h-4 text-[#D9A441]" />
+                <FilePenLine className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F]" />
                 <span>Upload &amp; Convert to PDF</span>
               </>
             ) : (
               <>
-                <FilePenLine className="w-4 h-4 text-[#D9A441]" />
+                <FilePenLine className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F]" />
                 <span>Open PDF in Editor</span>
               </>
             )}
@@ -567,7 +598,7 @@ export function DocumentQrEditor() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6">
+    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-6">
       <PdfQrPlacementPanel
         pdfDocument={pdfDocument!}
         inspection={inspection!}

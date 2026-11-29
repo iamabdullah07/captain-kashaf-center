@@ -3,11 +3,15 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
+  Layers,
   Loader2,
   QrCode,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { downloadQrAsPdf, type GeneratedQrAssets } from '../lib/qrEngine';
@@ -56,6 +60,7 @@ export function QRPreview({
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [tokenPanelOpen, setTokenPanelOpen] = useState(true);
   const [previewMode, setPreviewMode] = useState<'normal' | 'transparent'>('normal');
 
   useEffect(() => {
@@ -63,6 +68,7 @@ export function QRPreview({
     setConfirmDelete(false);
     setCopiedLink(false);
     setCopiedToken(false);
+    setTokenPanelOpen(true);
   }, [record?.id, textPayload]);
 
   const handleCopy = async (text: string, which: 'link' | 'token') => {
@@ -93,33 +99,34 @@ export function QRPreview({
   const isTransparentPreview = Boolean(assets && previewMode === 'transparent');
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_12px_35px_-12px_rgba(10,24,50,0.08)] p-6">
-      <div className="flex items-center justify-between gap-2 mb-4">
+    <div className="ck-card p-5 sm:p-6 space-y-4">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-full bg-[#0A1832] text-white text-xs font-bold flex items-center justify-center">
+          <span className="w-7 h-7 rounded-full bg-[#0A1832] dark:bg-[#E8B94F] text-white dark:text-[#0B0B0F] text-xs font-extrabold flex items-center justify-center shrink-0">
             3
           </span>
-          <h2 className="text-lg font-bold text-[#0A1832]">Your QR Code</h2>
+          <h2 className="font-display text-lg font-bold ck-text-main">Your QR Code</h2>
         </div>
 
         {assets?.verified && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25">
             <CheckCircle2 className="w-3.5 h-3.5" />
-            Scan-Verified
+            <span>Scan-Verified</span>
           </span>
         )}
       </div>
 
-      {/* Preview mode toggle when QR is generated */}
+      {/* Preview Mode Switcher */}
       {assets && !loading && !error && (
-        <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl mb-3 text-xs font-bold">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-full ck-surface-recessed text-xs font-semibold">
           <button
             type="button"
             onClick={() => setPreviewMode('normal')}
-            className={`py-1.5 rounded-lg transition cursor-pointer ${
+            className={`py-1.5 rounded-full transition cursor-pointer ${
               previewMode === 'normal'
-                ? 'bg-white text-[#0A1832] shadow-xs'
-                : 'text-slate-500 hover:text-[#0A1832]'
+                ? 'bg-[var(--ck-surface)] ck-text-main shadow-xs border border-[var(--ck-border)]'
+                : 'ck-text-muted hover:text-[var(--ck-text)]'
             }`}
           >
             Standard Preview
@@ -127,39 +134,57 @@ export function QRPreview({
           <button
             type="button"
             onClick={() => setPreviewMode('transparent')}
-            className={`py-1.5 rounded-lg transition cursor-pointer ${
+            className={`py-1.5 rounded-full transition cursor-pointer ${
               previewMode === 'transparent'
-                ? 'bg-white text-[#0A1832] shadow-xs'
-                : 'text-slate-500 hover:text-[#0A1832]'
+                ? 'bg-[var(--ck-surface)] ck-text-main shadow-xs border border-[var(--ck-border)]'
+                : 'ck-text-muted hover:text-[var(--ck-text)]'
             }`}
           >
-            Transparent Preview
+            Transparent Canvas
           </button>
         </div>
       )}
 
-      {/* Warm gold-framed preview box matching reference screenshot */}
-      <div className="bg-amber-50/40 border-2 border-amber-100 rounded-2xl p-4">
+      {/* Gold-framed QR Stage (always white behind QR matrix for optical scan fidelity) */}
+      <div className="relative rounded-2xl ck-gold-tint p-4 sm:p-5">
+        {/* Subtle Gold Corner Reticles */}
+        <span
+          aria-hidden="true"
+          className="absolute top-2.5 left-2.5 w-2.5 h-2.5 rounded-[2px] bg-[#D9A441] dark:bg-[#E8B94F]"
+        />
+        <span
+          aria-hidden="true"
+          className="absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-[2px] bg-[#D9A441] dark:bg-[#E8B94F]"
+        />
+        <span
+          aria-hidden="true"
+          className="absolute bottom-2.5 left-2.5 w-2.5 h-2.5 rounded-[2px] bg-[#D9A441] dark:bg-[#E8B94F]"
+        />
+        <span
+          aria-hidden="true"
+          className="absolute bottom-2.5 right-2.5 w-2.5 h-2.5 rounded-[2px] bg-[#D9A441] dark:bg-[#E8B94F]"
+        />
+
         <div
           style={isTransparentPreview ? CHECKERBOARD_STYLE : undefined}
           className={`${
             isTransparentPreview ? '' : 'bg-white'
-          } rounded-xl border border-slate-100 aspect-square w-full flex flex-col items-center justify-center p-4 overflow-hidden`}
+          } rounded-xl border border-slate-200/80 aspect-square w-full flex flex-col items-center justify-center p-4 overflow-hidden shadow-xs`}
         >
           {loading ? (
-            <div className="flex flex-col items-center text-center gap-3">
+            <div className="flex flex-col items-center text-center gap-3 text-[#0F1B33]">
               <Loader2 className="w-9 h-9 text-[#D9A441] animate-spin" />
-              <div className="text-sm font-semibold text-[#0A1832]">
+              <div className="text-sm font-bold">
                 {progress > 0 && progress < 100
                   ? `Uploading... ${progress}%`
                   : 'Generating & verifying QR...'}
               </div>
-              <p className="text-xs text-slate-400">Checking scan readability with jsQR</p>
+              <p className="text-xs text-slate-500">Checking scan readability with jsQR</p>
             </div>
           ) : error ? (
             <div className="flex flex-col items-center text-center gap-2 px-3">
               <AlertCircle className="w-9 h-9 text-rose-500" />
-              <p className="text-sm font-semibold text-rose-700">Could not generate QR</p>
+              <p className="text-sm font-bold text-rose-700">Could not generate QR</p>
               <p className="text-xs text-rose-600 leading-relaxed">{error}</p>
             </div>
           ) : assets ? (
@@ -172,62 +197,76 @@ export function QRPreview({
             />
           ) : (
             <div className="flex flex-col items-center text-center gap-2.5 px-4">
-              <QrCode className="w-11 h-11 text-slate-300" />
-              <p className="text-xs sm:text-sm text-slate-400">
-                Choose a file or enter a link or text, then click Generate.
+              <div className="w-16 h-16 rounded-2xl bg-slate-100 flex items-center justify-center text-[#0A1832]/45">
+                <QrCode className="w-9 h-9" />
+              </div>
+              <p className="font-display text-sm font-bold text-[#0F1B33]">
+                Ready to generate your QR
+              </p>
+              <p className="text-xs text-slate-500 max-w-[230px] leading-relaxed">
+                Choose a file or enter a link or text on the left, then click Generate.
               </p>
             </div>
           )}
         </div>
       </div>
 
+      {/* Active QR Controls & Downloads */}
       {assets && (record || textPayload) && (
-        <div className="mt-4 space-y-3.5">
+        <div className="space-y-3.5">
           {assets.autoAdjusted && (
-            <div className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-3 py-2">
-              Scan self-check upgraded settings to Error Correction <strong>{assets.effectiveEcl}</strong>
+            <div className="text-xs ck-gold-tint rounded-xl px-3 py-2">
+              Scan self-check upgraded settings to Error Correction{' '}
+              <strong>{assets.effectiveEcl}</strong>
               {assets.effectiveMargin ? ' with Safe Margin' : ''} for reliable camera scanning.
             </div>
           )}
 
           {record ? (
             <>
-              {/* Short URL + Copy */}
-              <div className="text-[11px] font-medium text-slate-600 bg-amber-50/60 border border-amber-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-                <span className="truncate">
-                  Active QR target:{' '}
-                  <strong className="text-[#0A1832]">
+              {/* Active target metadata */}
+              <div className="text-[11px] font-medium ck-surface-recessed rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                <span className="truncate ck-text-muted">
+                  Target:{' '}
+                  <strong className="ck-text-main">
                     {record.originalName || record.targetUrl || record.id}
                   </strong>{' '}
-                  <span className="font-mono text-slate-500">({record.id})</span>
+                  <span className="font-mono opacity-80">({record.id})</span>
                 </span>
-                <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                <span className="shrink-0 font-mono text-[10px] ck-gold-text font-semibold">
                   V{assets.version} · {assets.moduleCount}×{assets.moduleCount} · {assets.effectiveEcl}
                 </span>
               </div>
 
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center gap-2">
+              {/* Short URL Bar */}
+              <div className="ck-surface-recessed rounded-xl p-2 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 ml-1" />
                 <input
                   type="text"
                   readOnly
                   value={record.shortUrl}
                   aria-label="Generated short link"
-                  className="flex-1 bg-transparent text-xs font-mono text-[#0A1832] focus:outline-none truncate px-1"
+                  className="flex-1 bg-transparent text-xs font-mono ck-text-main focus:outline-none truncate"
                 />
                 <button
                   type="button"
                   onClick={() => handleCopy(record.shortUrl, 'link')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#0A1832] text-xs font-semibold text-[#0A1832] transition cursor-pointer shrink-0"
+                  className="ck-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0"
                 >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedLink ? 'Copied' : 'Copy'}
+                  {copiedLink ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedLink ? 'Copied' : 'Copy'}</span>
                 </button>
                 <a
                   href={record.shortUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   title="Open short link"
-                  className="p-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#0A1832] text-slate-600 hover:text-[#0A1832] transition shrink-0"
+                  aria-label="Open short link"
+                  className="ck-btn-secondary p-1.5 rounded-lg shrink-0"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
@@ -235,34 +274,49 @@ export function QRPreview({
             </>
           ) : (
             <>
-              <div className="text-[11px] font-medium text-slate-600 bg-amber-50/60 border border-amber-200/80 rounded-xl px-3 py-2 truncate">
-                Active QR target:{' '}
-                <strong className="text-[#0A1832]">Plain Text</strong>{' '}
-                <span className="text-slate-500">({textPayload!.length} chars)</span>
+              <div className="text-[11px] font-medium ck-surface-recessed rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                <span className="truncate ck-text-muted">
+                  Target: <strong className="ck-text-main">Plain Text</strong>{' '}
+                  <span>({textPayload!.length} chars)</span>
+                </span>
+                <span className="shrink-0 font-mono text-[10px] ck-gold-text font-semibold">
+                  V{assets.version} · {assets.moduleCount}×{assets.moduleCount} · {assets.effectiveEcl}
+                </span>
               </div>
 
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center gap-2">
+              <div className="ck-surface-recessed rounded-xl p-2 flex items-center gap-2">
                 <input
                   type="text"
                   readOnly
                   value={textPayload!}
                   aria-label="Encoded QR text"
-                  className="flex-1 bg-transparent text-xs font-mono text-[#0A1832] focus:outline-none truncate px-1"
+                  className="flex-1 bg-transparent text-xs font-mono ck-text-main focus:outline-none truncate px-1.5"
                 />
                 <button
                   type="button"
                   onClick={() => handleCopy(textPayload!, 'link')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#0A1832] text-xs font-semibold text-[#0A1832] transition cursor-pointer shrink-0"
+                  className="ck-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0"
                 >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedLink ? 'Copied' : 'Copy'}
+                  {copiedLink ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedLink ? 'Copied' : 'Copy'}</span>
                 </button>
               </div>
             </>
           )}
 
-          {/* 4 equal-size format buttons in a single row */}
-          <div className="space-y-2.5">
+          {/* 4 Instant Vector & Raster Download Cards */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold ck-text-muted">
+              <span>Instant Vector &amp; Raster Downloads</span>
+              <span className="font-mono text-[10px] ck-gold-text">
+                {assets.exportPngSizePx}px verified
+              </span>
+            </div>
+
             <div className="grid grid-cols-4 gap-2">
               <button
                 type="button"
@@ -273,20 +327,25 @@ export function QRPreview({
                   )
                 }
                 title={`Download PNG (${assets.exportPngSizePx} × ${assets.exportPngSizePx} px, ${assets.modulePx} px/module)`}
-                className="py-2.5 px-2 rounded-xl bg-[#0A1832] hover:bg-[#13294B] border border-[#0A1832] text-white text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer shadow-xs"
+                className="ck-btn-primary py-2 px-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-[#D9A441] shrink-0" />
-                <span>PNG</span>
+                <span className="text-xs font-bold inline-flex items-center gap-1">
+                  <Download className="w-3 h-3 text-[#D9A441] dark:text-[#0B0B0F]" />
+                  PNG
+                </span>
+                <span className="font-mono text-[10px] opacity-80">{assets.sizePx}px</span>
               </button>
+
               <button
                 type="button"
                 onClick={handleDownloadSvg}
                 title="Download Vector SVG"
-                className="py-2.5 px-2 rounded-xl border border-slate-200 hover:border-[#0A1832] bg-white text-xs font-bold text-[#0A1832] flex items-center justify-center gap-1 transition cursor-pointer"
+                className="ck-btn-secondary py-2 px-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <span>SVG</span>
+                <span className="text-xs font-bold">SVG</span>
+                <span className="font-mono text-[10px] ck-text-muted">Vector</span>
               </button>
+
               <button
                 type="button"
                 onClick={() =>
@@ -296,31 +355,32 @@ export function QRPreview({
                   )
                 }
                 title={`Download JPG (${assets.sizePx} × ${assets.sizePx} px)`}
-                className="py-2.5 px-2 rounded-xl border border-slate-200 hover:border-[#0A1832] bg-white text-xs font-bold text-[#0A1832] flex items-center justify-center gap-1 transition cursor-pointer"
+                className="ck-btn-secondary py-2 px-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <span>JPG</span>
+                <span className="text-xs font-bold">JPG</span>
+                <span className="font-mono text-[10px] ck-text-muted">Print</span>
               </button>
+
               <button
                 type="button"
                 onClick={() => downloadQrAsPdf(assets, `captain-kashaf-qr-${fileSlug}`)}
                 title="Download Print PDF"
-                className="py-2.5 px-2 rounded-xl border border-slate-200 hover:border-[#0A1832] bg-white text-xs font-bold text-[#0A1832] flex items-center justify-center gap-1 transition cursor-pointer"
+                className="ck-btn-secondary py-2 px-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <span>PDF</span>
+                <span className="text-xs font-bold">PDF</span>
+                <span className="font-mono text-[10px] ck-text-muted">A4 Sheet</span>
               </button>
             </div>
 
-            {/* Separate Transparent PNG card with checkerboard thumbnail & light-bg note */}
-            <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
+            {/* Transparent PNG Background Card */}
+            <div className="ck-surface-recessed rounded-xl p-3 space-y-2">
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setPreviewMode('transparent')}
                   title="Preview Transparent QR on checkerboard"
                   style={CHECKERBOARD_STYLE}
-                  className="w-11 h-11 rounded-lg border border-slate-300 p-1 shrink-0 overflow-hidden cursor-pointer hover:border-[#0A1832] transition"
+                  className="w-11 h-11 rounded-lg border border-slate-300 dark:border-[#323744] p-1 shrink-0 overflow-hidden cursor-pointer hover:border-[#D9A441] transition"
                 >
                   <img
                     key={`thumb-${fileSlug}`}
@@ -338,79 +398,104 @@ export function QRPreview({
                       `captain-kashaf-qr-transparent-${fileSlug}-${assets.sizePx}px.png`
                     )
                   }
-                  className="flex-1 py-2.5 px-3 rounded-xl border border-[#0A1832]/30 hover:border-[#0A1832] bg-white text-xs font-bold text-[#0A1832] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  className="ck-btn-secondary flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5 text-[#D9A441]" />
-                  <span>Transparent PNG</span>
+                  <Layers className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#E8B94F]" />
+                  <span>Export Transparent PNG</span>
                 </button>
               </div>
-              <p className="text-[11px] text-slate-500 leading-snug">
+              <p className="text-[11px] ck-text-muted leading-snug">
                 No background or white margin — place directly on designs. Scans reliably on{' '}
-                <strong className="text-[#0A1832]">light backgrounds only</strong>.
+                <strong className="ck-text-main">light backgrounds only</strong>.
               </p>
             </div>
           </div>
 
-          {/* Uploader Self-Delete Token & Action (for uploaded files/links only) */}
+          {/* Delete Token & File Management */}
           {record ? (
             deletedMessage ? (
-              <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3">
+              <div className="text-xs bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 rounded-xl p-3">
                 {deletedMessage}
               </div>
             ) : (
-              <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-600">
-                    Save Delete Token (to remove later):
+              <div className="rounded-xl border border-rose-500/20 bg-rose-500/[0.04] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setTokenPanelOpen((v) => !v)}
+                  aria-expanded={tokenPanelOpen}
+                  className="w-full px-3 py-2.5 flex items-center justify-between text-left text-xs font-bold text-rose-700 dark:text-rose-400 hover:bg-rose-500/[0.06] transition cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                    <span>File Management &amp; Delete Token</span>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(record.deleteToken, 'token')}
-                    className="text-[11px] font-semibold text-[#0A1832] hover:text-[#D9A441] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedToken ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    {copiedToken ? 'Token Copied' : 'Copy Token'}
-                  </button>
-                </div>
-                <div className="text-[11px] font-mono text-slate-500 truncate bg-white px-2 py-1 rounded border border-slate-200">
-                  {record.deleteToken}
-                </div>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      tokenPanelOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
 
-                {!confirmDelete ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(true)}
-                    className="w-full py-1.5 px-3 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete This Uploaded Item
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={deleting}
-                      onClick={async () => {
-                        await onDeleteCurrent();
-                        setConfirmDelete(false);
-                      }}
-                      className="flex-1 py-1.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
-                    >
-                      {deleting ? 'Deleting...' : 'Confirm Delete'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="py-1.5 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-600 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
+                {tokenPanelOpen && (
+                  <div className="px-3 pb-3 space-y-2.5 border-t border-rose-500/15 pt-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium ck-text-muted">
+                        Save Delete Token (to remove later):
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(record.deleteToken, 'token')}
+                        className="text-[11px] font-semibold ck-text-main hover:text-[#D9A441] dark:hover:text-[#E8B94F] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedToken ? (
+                          <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedToken ? 'Token Copied' : 'Copy Token'}</span>
+                      </button>
+                    </div>
+                    <div className="text-[11px] font-mono ck-text-main truncate bg-[var(--ck-surface)] px-2.5 py-1.5 rounded-lg border ck-border-hairline">
+                      {record.deleteToken}
+                    </div>
+
+                    {!confirmDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(true)}
+                        className="w-full py-2 px-3 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete This Uploaded Item</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={deleting}
+                          onClick={async () => {
+                            await onDeleteCurrent();
+                            setConfirmDelete(false);
+                          }}
+                          className="flex-1 py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
+                        >
+                          {deleting ? 'Deleting...' : 'Confirm Delete'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          className="ck-btn-secondary py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )
           ) : (
-            <div className="text-xs bg-emerald-50/70 border border-emerald-200 text-emerald-800 rounded-xl p-3">
+            <div className="text-xs bg-emerald-500/10 border border-emerald-500/25 text-emerald-800 dark:text-emerald-300 rounded-xl p-3">
               <strong>Direct Text QR:</strong> Your text is encoded directly inside this QR code — it
               works offline and never expires.
             </div>
@@ -418,10 +503,10 @@ export function QRPreview({
         </div>
       )}
 
-      {/* Bottom notice matching reference screenshot */}
-      <div className="mt-4 bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 text-xs text-slate-600 leading-relaxed">
-        <strong className="text-[#92400E]">Before printing:</strong> scan the code once with your phone
-        to confirm it opens properly before printing.
+      {/* Pre-Print Notice */}
+      <div className="ck-surface-recessed rounded-xl p-3 text-xs ck-text-muted leading-relaxed">
+        <strong className="ck-gold-text">Before printing:</strong> scan the code once with your
+        phone to confirm it opens properly before printing.
       </div>
     </div>
   );
