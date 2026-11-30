@@ -212,6 +212,7 @@ export function PdfPageCanvas({
   }, [scrollRoot]);
 
   // Render PDF page offscreen and swap onto display canvas to prevent flicker during zoom
+  // Low-res first paint: render at DPR=1 immediately, then upgrade to full DPR
   useEffect(() => {
     const displayCanvas = canvasRef.current;
     if (!displayCanvas) return;
@@ -226,9 +227,12 @@ export function PdfPageCanvas({
     let renderTask: RenderTask | null = null;
     let loadedPage: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
 
-    const renderPage = async () => {
+    const renderPage = async (dpr: number, isLowRes: boolean) => {
+      if (cancelled) return;
       try {
-        loadedPage = await pdfDocument.getPage(pageGeom.pageIndex + 1);
+        if (!loadedPage) {
+          loadedPage = await pdfDocument.getPage(pageGeom.pageIndex + 1);
+        }
         if (cancelled) return;
 
         const baseViewport = loadedPage.getViewport({ scale: 1 });
@@ -237,8 +241,9 @@ export function PdfPageCanvas({
         const backingDpr = computeClampedCanvasBackingScale({
           cssWidth: desiredCssWidth,
           cssHeight: desiredCssHeight,
-          desiredDpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-          maxDpr: 3,
+          desiredDpr: dpr,
+          // Cap at 2 (not 3) — above 2 gains nothing visible and costs memory/time
+          maxDpr: 2,
         });
 
         const baseScaleFactor = desiredCssWidth / Math.max(1, baseViewport.width);
@@ -274,6 +279,18 @@ export function PdfPageCanvas({
         }
         offscreen.width = 0;
         offscreen.height = 0;
+
+        // After low-res first paint, schedule sharper re-render at full DPR
+        if (isLowRes && !cancelled) {
+          const fullDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+          if (fullDpr > 1.1) {
+            // Small delay so the UI can paint the low-res version first
+            await new Promise<void>((r) => setTimeout(r, 60));
+            if (!cancelled) {
+              await renderPage(fullDpr, false);
+            }
+          }
+        }
       } catch (err) {
         if (
           err &&
@@ -284,15 +301,19 @@ export function PdfPageCanvas({
           return;
         }
       } finally {
-        try {
-          loadedPage?.cleanup();
-        } catch {
-          // ignore cleanup errors
+        if (!isLowRes) {
+          // Cleanup only after the final (full-res) render
+          try {
+            loadedPage?.cleanup();
+          } catch {
+            // ignore cleanup errors
+          }
         }
       }
     };
 
-    void renderPage();
+    // Start with DPR=1 for fast first paint, then upgrade
+    void renderPage(1, true);
 
     return () => {
       cancelled = true;

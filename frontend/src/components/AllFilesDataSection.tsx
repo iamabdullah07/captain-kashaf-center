@@ -1365,7 +1365,7 @@ export function AllFilesDataSection() {
       : 0;
 
   return (
-    <section className="max-w-[1200px] mx-auto px-4 sm:px-6 space-y-5">
+    <section className="max-w-[1200px] mx-auto px-4 sm:px-6 space-y-6 pb-6">
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
         <div className="space-y-1.5">
@@ -1390,10 +1390,10 @@ export function AllFilesDataSection() {
       </div>
 
       {/* Engine Config & Telemetry Card */}
-      <div className="ck-card relative overflow-hidden p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="ck-card relative p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         {hasActiveWork && (
           <div
-            className="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-[#D9A441] via-[#F2CA6B] to-[#D9A441] animate-pulse"
+            className="absolute inset-x-0 top-0 h-0.5 rounded-t-[20px] overflow-hidden bg-gradient-to-r from-[#D9A441] via-[#F2CA6B] to-[#D9A441] animate-pulse"
             aria-hidden="true"
           />
         )}
@@ -1753,9 +1753,9 @@ export function AllFilesDataSection() {
       </div>
 
       {/* ALL FILES DATA Card */}
-      <div className="ck-card relative overflow-hidden p-4 sm:p-5 space-y-3.5">
+      <div className="ck-card relative p-4 sm:p-5 space-y-3.5">
         {hasActiveWork && (
-          <div className="absolute inset-x-0 top-0 h-1 bg-[var(--ck-surface-3)]" aria-hidden="true">
+          <div className="absolute inset-x-0 top-0 h-1 rounded-t-[20px] overflow-hidden bg-[var(--ck-surface-3)]" aria-hidden="true">
             <div
               className="h-full bg-gradient-to-r from-[#D9A441] via-[#E8B94F] to-emerald-500 transition-all duration-300"
               style={{ width: `${Math.max(8, batchCompletionPct)}%` }}
