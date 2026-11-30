@@ -74,6 +74,8 @@ interface PdfQrPlacementPanelProps {
   safeMargin?: boolean;
   onSafeMarginChange?: (next: boolean) => void;
   isGeneratingQr?: boolean;
+  /** True while the background upload is still in flight — disables Download button */
+  uploadPending?: boolean;
   downloading?: boolean;
   downloadSuccess?: boolean;
   downloadError?: string | null;
@@ -108,6 +110,7 @@ export function PdfQrPlacementPanel({
   safeMargin,
   onSafeMarginChange,
   isGeneratingQr = false,
+  uploadPending = false,
   downloading = false,
   downloadSuccess = false,
   downloadError = null,
@@ -540,7 +543,7 @@ export function PdfQrPlacementPanel({
     handleUpdatePlacement(activeOnCurrentPage.id, clamped);
   };
 
-  const canDownload = Boolean(qrPngDataUrl) && placements.length > 0 && !downloading && !deletedMessage;
+  const canDownload = Boolean(qrPngDataUrl) && placements.length > 0 && !downloading && !deletedMessage && !uploadPending;
 
   return (
     <section
@@ -1118,6 +1121,11 @@ export function PdfQrPlacementPanel({
                 <>
                   <Loader2 className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
                   <span>Preparing PDF...</span>
+                </>
+              ) : uploadPending ? (
+                <>
+                  <Loader2 className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
+                  <span>Uploading… (available soon)</span>
                 </>
               ) : !qrPngDataUrl ? (
                 <>

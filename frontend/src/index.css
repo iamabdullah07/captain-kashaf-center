@@ -3,69 +3,103 @@
 
 @layer base {
   :root {
-    --brand-navy: #0A1832;
-    --brand-navy-light: #12264A;
-    --brand-gold: #D9A441;
-    --brand-gold-text: #8F620B;
-    --brand-gold-soft: #FBF3DE;
+    --brand-navy: #0a1832;
+    --brand-navy-light: #12264a;
+    --brand-gold: #d9a441;
+    --brand-gold-text: #8f620b;
+    --brand-gold-soft: #fbf3de;
     --brand-gold-border: rgba(217, 164, 65, 0.35);
 
-    --ck-canvas: #F6F8FC;
-    --ck-canvas-desk: #E9EDF5;
-    --ck-surface: #FFFFFF;
-    --ck-surface-2: #F1F4FA;
-    --ck-surface-3: #E6ECF7;
-    --ck-text: #0F1B33;
-    --ck-text-muted: #5B677D;
-    --ck-border: #E4E9F2;
-    --ck-border-strong: #CBD5E1;
+    --ck-canvas: #f6f8fc;
+    --ck-canvas-desk: #e9edf5;
+    --ck-surface: #ffffff;
+    --ck-surface-2: #f1f4fa;
+    --ck-surface-3: #e6ecf7;
+    --ck-text: #0f1b33;
+    --ck-text-muted: #5b677d;
+    --ck-border: #e4e9f2;
+    --ck-border-strong: #cbd5e1;
 
-    --ck-shadow-card: 0 1px 3px rgba(10, 24, 50, 0.04), 0 8px 24px -6px rgba(10, 24, 50, 0.06);
+    --ck-shadow-card:
+      0 1px 3px rgba(10, 24, 50, 0.04), 0 8px 24px -6px rgba(10, 24, 50, 0.06);
     --ck-shadow-elevated: 0 16px 36px -8px rgba(10, 24, 50, 0.12);
+
+    /* Light mode only: Stronger card shadow & border for better visibility */
+    --card-border: #e6e9f1;
+    --card-shadow:
+      0 0 0 1px rgba(15, 27, 61, 0.08), 0 6px 20px rgba(15, 27, 61, 0.16);
   }
 
   .dark {
-    --brand-navy: #0D1B35;
-    --brand-navy-light: #16294A;
-    --brand-gold: #E8B94F;
-    --brand-gold-text: #E8B94F;
+    --brand-navy: #0d1b35;
+    --brand-navy-light: #16294a;
+    --brand-gold: #e8b94f;
+    --brand-gold-text: #e8b94f;
     --brand-gold-soft: rgba(232, 185, 79, 0.12);
     --brand-gold-border: rgba(232, 185, 79, 0.28);
 
-    --ck-canvas: #07080B;
-    --ck-canvas-desk: #0B0D12;
-    --ck-surface: #0F1115;
+    --ck-canvas: #07080b;
+    --ck-canvas-desk: #0b0d12;
+    --ck-surface: #0f1115;
     --ck-surface-2: #161920;
-    --ck-surface-3: #1E232D;
-    --ck-text: #F5F1E8;
-    --ck-text-muted: #9A9AA5;
-    --ck-border: #23262F;
+    --ck-surface-3: #1e232d;
+    --ck-text: #f5f1e8;
+    --ck-text-muted: #9a9aa5;
+    --ck-border: #23262f;
     --ck-border-strong: #323744;
 
-    --ck-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 28px -8px rgba(0, 0, 0, 0.55);
+    --ck-shadow-card:
+      0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 28px -8px rgba(0, 0, 0, 0.55);
     --ck-shadow-elevated: 0 20px 48px -10px rgba(0, 0, 0, 0.75);
   }
 
   html {
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family:
+      Inter,
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      Roboto,
+      sans-serif;
     background-color: var(--ck-canvas);
     color: var(--ck-text);
   }
 
   body {
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family:
+      Inter,
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      Roboto,
+      sans-serif;
     background-color: var(--ck-canvas);
     color: var(--ck-text);
     min-height: 100vh;
-    transition: background-color 200ms ease, color 200ms ease;
+    transition:
+      background-color 200ms ease,
+      color 200ms ease;
   }
 
-  h1, h2, h3, h4, .font-display {
-    font-family: Manrope, Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family:
+      Manrope,
+      Inter,
+      -apple-system,
+      BlinkMacSystemFont,
+      sans-serif;
   }
 
-  code, pre, .font-mono {
-    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  code,
+  pre,
+  .font-mono {
+    font-family:
+      "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+      monospace;
   }
 }
 
@@ -84,6 +118,18 @@
   box-shadow: var(--ck-shadow-card);
 }
 
+/* Light-mode only: stronger card edge visibility.
+   Scoped to html:not(.dark) so dark mode is pixel-identical to before. */
+html:not(.dark) .ck-card {
+  border-color: var(--card-border);
+  box-shadow: var(--card-shadow);
+}
+
+html:not(.dark) .ck-card-compact {
+  border-color: var(--card-border);
+  box-shadow: var(--card-shadow);
+}
+
 .ck-surface-recessed {
   background-color: var(--ck-surface-2);
   border: 1px solid var(--ck-border);
@@ -91,7 +137,10 @@
 
 .ck-canvas-desk {
   background-color: var(--ck-canvas-desk);
-  background-image: radial-gradient(color-mix(in srgb, var(--ck-text) 10%, transparent) 1px, transparent 1px);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--ck-text) 10%, transparent) 1px,
+    transparent 1px
+  );
   background-size: 16px 16px;
 }
 
@@ -100,7 +149,10 @@
   border: 1px solid var(--ck-border);
   color: var(--ck-text);
   border-radius: 12px;
-  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    background-color 150ms ease;
 }
 
 .ck-input::placeholder {
@@ -116,25 +168,28 @@
 }
 
 .ck-btn-primary {
-  background-color: #0A1832;
-  color: #FFFFFF;
+  background-color: #0a1832;
+  color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+  transition:
+    background-color 150ms ease,
+    transform 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .ck-btn-primary:hover:not(:disabled) {
-  background-color: #12264A;
+  background-color: #12264a;
   box-shadow: 0 6px 20px -4px rgba(10, 24, 50, 0.25);
 }
 
 .dark .ck-btn-primary {
-  background: linear-gradient(135deg, #E8B94F 0%, #C9902B 100%);
-  color: #0B0B0F;
+  background: linear-gradient(135deg, #e8b94f 0%, #c9902b 100%);
+  color: #0b0b0f;
   border: 1px solid rgba(232, 185, 79, 0.45);
 }
 
 .dark .ck-btn-primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #F0C664 0%, #D9A441 100%);
+  background: linear-gradient(135deg, #f0c664 0%, #d9a441 100%);
   box-shadow: 0 0 20px rgba(232, 185, 79, 0.35);
 }
 
@@ -150,7 +205,10 @@
   background-color: var(--ck-surface);
   color: var(--ck-text);
   border: 1px solid var(--ck-border);
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
 }
 
 .ck-btn-secondary:hover:not(:disabled) {
@@ -208,7 +266,8 @@
   --rc-success-soft: rgba(16, 185, 129, 0.12);
   --rc-danger: #dc2626;
   --rc-danger-soft: rgba(220, 38, 38, 0.11);
-  --rc-shadow-card: 0 1px 3px rgba(10, 24, 50, 0.05), 0 12px 28px -8px rgba(10, 24, 50, 0.08);
+  --rc-shadow-card:
+    0 1px 3px rgba(10, 24, 50, 0.05), 0 12px 28px -8px rgba(10, 24, 50, 0.08);
   --rc-shadow-elevated: 0 20px 44px -10px rgba(10, 24, 50, 0.16);
   background-color: var(--rc-canvas);
   color: var(--rc-text);
@@ -238,7 +297,9 @@
   --rc-success-soft: rgba(52, 211, 153, 0.14);
   --rc-danger: #ffb4ab;
   --rc-danger-soft: rgba(147, 0, 10, 0.38);
-  --rc-shadow-card: inset 0 1px 0 0 rgba(255, 255, 255, 0.04), 0 10px 30px -10px rgba(0, 0, 0, 0.55);
+  --rc-shadow-card:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.04),
+    0 10px 30px -10px rgba(0, 0, 0, 0.55);
   --rc-shadow-elevated: 0 22px 52px -12px rgba(0, 0, 0, 0.78);
 }
 
@@ -248,7 +309,11 @@
 }
 
 .rc-label-caps {
-  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family:
+    Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
   font-size: 11px;
   line-height: 16px;
   font-weight: 600;
@@ -281,7 +346,11 @@
 }
 
 .rc-glass-header {
-  background-color: color-mix(in srgb, var(--rc-surface-lowest) 88%, transparent);
+  background-color: color-mix(
+    in srgb,
+    var(--rc-surface-lowest) 88%,
+    transparent
+  );
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--rc-border);
@@ -291,7 +360,9 @@
   background: linear-gradient(135deg, #0a1832 0%, #15274d 50%, #1b3568 100%);
   border: 1px solid rgba(232, 185, 79, 0.2);
   border-radius: 18px;
-  box-shadow: 0 20px 44px -12px rgba(5, 11, 26, 0.55), inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 20px 44px -12px rgba(5, 11, 26, 0.55),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
 }
 
 .rc-input {
@@ -299,7 +370,10 @@
   border: 1px solid var(--rc-border);
   color: var(--rc-text);
   border-radius: 12px;
-  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
 }
 
 .rc-input::placeholder {
@@ -319,8 +393,13 @@
   color: #1c1300;
   font-weight: 700;
   border: 1px solid rgba(255, 214, 130, 0.45);
-  box-shadow: 0 6px 18px -4px rgba(201, 144, 43, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  transition: transform 150ms ease, filter 150ms ease, box-shadow 150ms ease;
+  box-shadow:
+    0 6px 18px -4px rgba(201, 144, 43, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  transition:
+    transform 150ms ease,
+    filter 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .rc-btn-gold:hover:not(:disabled) {
@@ -341,7 +420,10 @@
   background-color: var(--rc-surface-high);
   color: var(--rc-text);
   border: 1px solid var(--rc-border);
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
 }
 
 .rc-btn-ghost:hover:not(:disabled) {
