@@ -856,10 +856,10 @@ export function DocumentQrEditor() {
 
   // ── Editor view ────────────────────────────────────────────────────────────
   return (
-    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-3">
+    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-2.5 space-y-2">
       {/* Background upload status banner */}
       {uploadPending && !uploadError && (
-        <div className="ck-card-compact px-4 py-2.5 flex flex-wrap items-center gap-3">
+        <div className="ck-card-compact px-3 py-1.5 flex flex-wrap items-center gap-2">
           <StepStatusBar steps={steps} uploadPct={uploadProgress} />
           <p className="text-[11px] ck-text-muted ml-auto">
             Preview is live. Download unlocks when upload completes.

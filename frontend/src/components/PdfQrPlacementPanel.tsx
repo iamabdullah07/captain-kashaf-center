@@ -549,25 +549,25 @@ export function PdfQrPlacementPanel({
     <section
       ref={workspaceRef}
       aria-label="Place the QR on your PDF"
-      className="scroll-mt-24 space-y-3.5 pb-16 lg:pb-0"
+      className="scroll-mt-20 space-y-2 pb-16 lg:pb-0"
     >
       {/* Session Protocol Stepper Strip */}
-      <div className="ck-card-compact px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 font-mono text-[11px] ck-text-muted">
+      <div className="ck-card-compact px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex items-center gap-1.5 font-mono ck-text-muted">
           <span className="font-bold uppercase tracking-wider ck-text-main">PDF Workspace</span>
-          <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+          <ChevronRight className="w-3 h-3 opacity-60" />
           <span>Vector QR Placement</span>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 font-mono text-[11px]">
-          <span className="inline-flex items-center gap-1.5 font-semibold ck-text-main">
-            <span className="w-4 h-4 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+        <div className="flex items-center gap-2 font-mono">
+          <span className="inline-flex items-center gap-1 font-semibold ck-text-main">
+            <span className="w-3.5 h-3.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
               <Check className="w-2.5 h-2.5" />
             </span>
             <span>1. Upload</span>
           </span>
           <ArrowRight className="w-3 h-3 ck-text-muted opacity-50" />
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#0A1832] text-white dark:bg-[#E8B94F] dark:text-[#0B0B0F] font-semibold">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0A1832] text-white dark:bg-[#E8B94F] dark:text-[#0B0B0F] font-semibold">
             <span className="w-1.5 h-1.5 rounded-full bg-[#D9A441] dark:bg-[#0B0B0F] animate-pulse" />
             <span>2. Place QR</span>
           </span>
@@ -582,28 +582,28 @@ export function PdfQrPlacementPanel({
           </span>
         </div>
 
-        <div className="hidden md:flex items-center gap-1.5 font-mono text-[11px] ck-text-muted">
-          <span className="w-2 h-2 rounded-full bg-[#D9A441] dark:bg-[#E8B94F]" />
+        <div className="hidden md:flex items-center gap-1.5 font-mono ck-text-muted">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D9A441] dark:bg-[#E8B94F]" />
           <span>VECTOR · ECL M</span>
         </div>
       </div>
 
       {/* Top Operational File Bar & Zoom Controls */}
-      <div className="ck-card-compact px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="ck-card-compact px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
           {stepNumber ? (
-            <span className="w-9 h-9 rounded-xl bg-[#0A1832] dark:bg-[#E8B94F] text-white dark:text-[#0B0B0F] text-xs font-extrabold flex items-center justify-center shrink-0">
+            <span className="w-7 h-7 rounded-lg bg-[#0A1832] dark:bg-[#E8B94F] text-white dark:text-[#0B0B0F] text-xs font-extrabold flex items-center justify-center shrink-0">
               {stepNumber}
             </span>
           ) : (
-            <div className="w-10 h-10 rounded-xl bg-rose-500/12 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-              <FileText className="w-5 h-5" />
+            <div className="w-8 h-8 rounded-lg bg-rose-500/12 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <FileText className="w-4 h-4" />
             </div>
           )}
 
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="font-display text-sm sm:text-base font-bold ck-text-main truncate">
+              <h2 className="font-display text-xs sm:text-sm font-bold ck-text-main truncate">
                 {documentName || 'Place the QR on your PDF'}
               </h2>
               {sourceKindLabel && (
@@ -612,14 +612,14 @@ export function PdfQrPlacementPanel({
                 </span>
               )}
               {isGeneratingQr && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full ck-gold-tint shrink-0">
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ck-gold-tint shrink-0">
                   <Loader2 className="w-3 h-3 animate-spin" />
                   <span>Generating QR...</span>
                 </span>
               )}
             </div>
 
-            <p className="font-mono text-[11px] ck-text-muted truncate mt-0.5">
+            <p className="font-mono text-[10px] ck-text-muted truncate">
               {inspection.pageCount} {inspection.pageCount === 1 ? 'page' : 'pages'} &middot;{' '}
               <span className="ck-gold-text font-semibold">
                 {placedPageSet.size} of {inspection.pageCount} with QR
@@ -629,14 +629,14 @@ export function PdfQrPlacementPanel({
         </div>
 
         {/* Zoom (-, %, +, Fit) & Change File */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center ck-surface-recessed rounded-xl p-1 gap-0.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex items-center ck-surface-recessed rounded-lg p-0.5 gap-0.5">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
               title="Zoom out"
               aria-label="Zoom out"
-              className="p-1.5 rounded-lg ck-text-muted hover:text-[var(--ck-text)] hover:bg-[var(--ck-surface)] transition cursor-pointer"
+              className="p-1 rounded-md ck-text-muted hover:text-[var(--ck-text)] hover:bg-[var(--ck-surface)] transition cursor-pointer"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
@@ -647,7 +647,7 @@ export function PdfQrPlacementPanel({
                 const v = Number(e.target.value);
                 if (v > 0) setZoom(v);
               }}
-              className="bg-transparent font-mono text-[11px] font-bold ck-text-main px-1.5 outline-none cursor-pointer"
+              className="bg-transparent font-mono text-[11px] font-bold ck-text-main px-1 outline-none cursor-pointer"
             >
               {!ZOOM_PRESETS.includes(zoom as (typeof ZOOM_PRESETS)[number]) && (
                 <option value="">{Math.round(zoom * 100)}%</option>
@@ -663,7 +663,7 @@ export function PdfQrPlacementPanel({
               onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
               title="Zoom in"
               aria-label="Zoom in"
-              className="p-1.5 rounded-lg ck-text-muted hover:text-[var(--ck-text)] hover:bg-[var(--ck-surface)] transition cursor-pointer"
+              className="p-1 rounded-md ck-text-muted hover:text-[var(--ck-text)] hover:bg-[var(--ck-surface)] transition cursor-pointer"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -671,7 +671,7 @@ export function PdfQrPlacementPanel({
               type="button"
               onClick={() => setZoom(1)}
               title="Reset zoom to compact fit"
-              className={`px-2 py-1 rounded-lg font-mono text-[11px] font-bold transition cursor-pointer ${
+              className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold transition cursor-pointer ${
                 zoom === 1
                   ? 'bg-[var(--ck-surface)] ck-text-main shadow-2xs border ck-border-hairline'
                   : 'ck-text-muted hover:text-[var(--ck-text)]'
@@ -685,7 +685,7 @@ export function PdfQrPlacementPanel({
             <button
               type="button"
               onClick={onChangeFile}
-              className="ck-btn-secondary px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
+              className="ck-btn-secondary px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
             >
               Change File
             </button>
@@ -723,14 +723,14 @@ export function PdfQrPlacementPanel({
         </div>
       )}
 
-      {/* Main 12-Column Split Workspace: 8-Col Canvas Viewport + 4-Col Sticky Controls Rail */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left 8 Columns: Interactive Document Canvas */}
-        <div className="lg:col-span-8 flex flex-col gap-3 min-w-0">
-          <div className="ck-card p-3 sm:p-4 flex flex-col gap-3">
+      {/* Main Compact Split Workspace: Preview Left (or Top on Mobile) + Narrow Sticky Controls Rail (284px) */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_284px] gap-3 items-start">
+        {/* Left: Interactive Document Canvas */}
+        <div className="flex flex-col gap-2 min-w-0">
+          <div className="ck-card p-2 sm:p-3 flex flex-col gap-2">
             {/* Canvas Status Header */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full ck-surface-recessed font-mono text-[11px] font-semibold ck-text-main">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full ck-surface-recessed font-mono text-[11px] font-semibold ck-text-main">
                 <span
                   className={`w-2 h-2 rounded-full ${
                     hasQrOnCurrentPage
@@ -745,13 +745,13 @@ export function PdfQrPlacementPanel({
                 </span>
               </span>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 {coordDisplayCm && (
-                  <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full ck-surface-recessed font-mono text-[11px] ck-text-muted">
+                  <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full ck-surface-recessed font-mono text-[10px] ck-text-muted">
                     X: {coordDisplayCm.xCm}cm &middot; Y: {coordDisplayCm.yCm}cm
                   </span>
                 )}
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ck-gold-tint font-mono text-[11px] font-semibold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full ck-gold-tint font-mono text-[10px] font-semibold">
                   <Move className="w-3 h-3" />
                   <span>Drag &middot; Corner resize</span>
                 </span>
@@ -759,7 +759,7 @@ export function PdfQrPlacementPanel({
             </div>
 
             {/* Recessed Document Desk Surface */}
-            <div className="ck-canvas-desk rounded-xl border ck-border-hairline p-3 sm:p-5 overflow-auto max-h-[65vh] flex justify-center">
+            <div className="ck-canvas-desk rounded-xl border ck-border-hairline p-2 sm:p-2.5 overflow-auto max-h-[60vh] flex justify-center">
               <PdfPageCanvas
                 key={`preview-page-${currentPageIndex}`}
                 pdfDocument={pdfDocument}
@@ -767,7 +767,7 @@ export function PdfQrPlacementPanel({
                 zoom={zoom}
                 scrollRoot={null}
                 fitContainerWidth={true}
-                maxBaseWidthPx={620}
+                maxBaseWidthPx={560}
                 showPageLabel={false}
                 showBorder={showPreviewBorder}
                 placements={currentPagePlacements}
@@ -789,10 +789,10 @@ export function PdfQrPlacementPanel({
             </div>
 
             {/* Quick Positioning Anchor Presets & Page Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-mono text-[11px] font-semibold ck-text-muted mr-1">
-                  Quick Snap:
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="font-mono text-[10px] font-semibold ck-text-muted mr-0.5">
+                  Snap:
                 </span>
                 {ANCHOR_OPTIONS.map((opt) => {
                   const isActiveAnchor = activeAnchor === opt.id;
@@ -802,7 +802,7 @@ export function PdfQrPlacementPanel({
                       type="button"
                       disabled={!hasQrOnCurrentPage}
                       onClick={() => handleSnapToAnchor(opt.id)}
-                      className={`px-2.5 py-1 rounded-lg font-mono text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                         isActiveAnchor
                           ? 'bg-[#0A1832] text-white dark:bg-[#E8B94F] dark:text-[#0B0B0F]'
                           : 'ck-surface-recessed ck-text-main hover:border-[var(--brand-gold-border)]'
@@ -815,17 +815,17 @@ export function PdfQrPlacementPanel({
               </div>
 
               {inspection.pageCount > 1 && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     aria-label="Previous page"
                     disabled={currentPageIndex <= 0}
                     onClick={() => goToPage(currentPageIndex - 1)}
-                    className="ck-btn-secondary p-1.5 rounded-lg disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                    className="ck-btn-secondary p-1 rounded-md disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
-                  <span className="font-mono text-[11px] font-bold ck-text-main px-1.5">
+                  <span className="font-mono text-[10px] font-bold ck-text-main px-1">
                     {currentPageIndex + 1} / {inspection.pageCount}
                   </span>
                   <button
@@ -833,7 +833,7 @@ export function PdfQrPlacementPanel({
                     aria-label="Next page"
                     disabled={currentPageIndex >= inspection.pageCount - 1}
                     onClick={() => goToPage(currentPageIndex + 1)}
-                    className="ck-btn-secondary p-1.5 rounded-lg disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                    className="ck-btn-secondary p-1 rounded-md disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
@@ -843,36 +843,23 @@ export function PdfQrPlacementPanel({
           </div>
         </div>
 
-        {/* Right 4 Columns: Sticky Precision Control Rail */}
-        <aside className="lg:col-span-4 space-y-3 text-xs lg:sticky lg:top-24">
-          <div className="ck-card p-4 space-y-3.5">
-            {/* Control Card Header */}
-            <div className="flex items-center justify-between gap-2 pb-2 border-b ck-border-hairline">
-              <div>
-                <h3 className="font-display text-sm font-bold ck-text-main">QR Controls</h3>
-                <p className="font-mono text-[10px] ck-gold-text uppercase tracking-wider">
-                  Geometry &amp; Placement
-                </p>
-              </div>
-              <span className="font-mono text-[11px] font-semibold ck-text-muted">
-                Page {currentPageIndex + 1} of {inspection.pageCount}
-              </span>
-            </div>
-
+        {/* Right Narrow Sticky Control Panel (~284px wide on desktop) */}
+        <aside className="w-full space-y-2 text-xs lg:sticky lg:top-20">
+          <div className="ck-card p-3 space-y-2">
             {/* 1. Target Page Switcher + Gold Dot Indicators + Per-Page Toggle */}
-            <div className="ck-surface-recessed rounded-xl p-2.5 space-y-2.5">
+            <div className="ck-surface-recessed rounded-xl p-2 space-y-1.5">
               <div className="flex items-center justify-between gap-1.5">
                 <button
                   type="button"
                   aria-label="Previous page"
                   disabled={currentPageIndex <= 0}
                   onClick={() => goToPage(currentPageIndex - 1)}
-                  className="ck-btn-secondary p-1.5 rounded-lg disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                  className="ck-btn-secondary p-1 rounded-md disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
 
-                <span className="text-xs font-bold ck-text-main inline-flex items-center gap-1.5">
+                <span className="text-[11px] font-bold ck-text-main inline-flex items-center gap-1.5">
                   {hasQrOnCurrentPage && (
                     <span
                       className="w-2 h-2 rounded-full bg-[#D9A441] dark:bg-[#E8B94F]"
@@ -889,7 +876,7 @@ export function PdfQrPlacementPanel({
                   aria-label="Next page"
                   disabled={currentPageIndex >= inspection.pageCount - 1}
                   onClick={() => goToPage(currentPageIndex + 1)}
-                  className="ck-btn-secondary p-1.5 rounded-lg disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                  className="ck-btn-secondary p-1 rounded-md disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
@@ -909,7 +896,7 @@ export function PdfQrPlacementPanel({
                         type="button"
                         onClick={() => goToPage(p.pageIndex)}
                         title={`Page ${p.pageIndex + 1}${hasQr ? ' (has QR)' : ''}`}
-                        className={`shrink-0 px-2 py-1 rounded-lg font-mono text-[10px] font-bold inline-flex items-center gap-1 border transition cursor-pointer ${
+                        className={`shrink-0 px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold inline-flex items-center gap-1 border transition cursor-pointer ${
                           isCurrent
                             ? 'bg-[#0A1832] text-white border-[#0A1832] dark:bg-[#E8B94F] dark:text-[#0B0B0F] dark:border-[#E8B94F]'
                             : 'bg-[var(--ck-surface)] ck-text-muted border-[var(--ck-border)] hover:border-[var(--brand-gold-border)]'
@@ -933,7 +920,7 @@ export function PdfQrPlacementPanel({
               )}
 
               {/* Per-page switch */}
-              <label className="flex items-center justify-between gap-2 pt-2 border-t ck-border-hairline cursor-pointer select-none">
+              <label className="flex items-center justify-between gap-2 pt-1.5 border-t ck-border-hairline cursor-pointer select-none">
                 <span className="text-[11px] font-bold ck-text-main">Add QR on this page</span>
                 <button
                   type="button"
@@ -959,12 +946,12 @@ export function PdfQrPlacementPanel({
             </div>
 
             {/* 2. QR Size Slider + Value + Reset Position */}
-            <div className="ck-surface-recessed rounded-xl p-3 space-y-2.5">
+            <div className="ck-surface-recessed rounded-xl p-2 space-y-1.5">
               <div className="flex items-center justify-between gap-1">
                 <label htmlFor="qr-size-slider" className="text-[11px] font-bold ck-text-main">
                   QR size on the page
                 </label>
-                <span className="px-2 py-0.5 rounded-full ck-gold-tint font-mono text-[11px] font-bold">
+                <span className="px-1.5 py-0.5 rounded-full ck-gold-tint font-mono text-[10px] font-bold">
                   {sizeDisplayCm !== null && displayPct !== null
                     ? `${sizeDisplayCm.toFixed(1)} cm · ${displayPct}%`
                     : 'Off'}
@@ -985,12 +972,12 @@ export function PdfQrPlacementPanel({
               />
 
               {isVerySmallQr && (
-                <div role="status" className="flex items-start gap-1.5 ck-gold-tint rounded-lg px-2.5 py-1.5 text-[10px] leading-snug">
+                <div role="status" className="flex items-start gap-1.5 ck-gold-tint rounded-lg px-2 py-1 text-[10px] leading-snug">
                   <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
                   <span>
                     {moduleSizeMm !== null && moduleSizeMm < minModuleWarningMm
-                      ? `Printed module size is ${moduleSizeMm.toFixed(2)} mm (below ${minModuleWarningMm.toFixed(2)} mm recommended) — small QRs may be harder for some phone cameras to scan.`
-                      : `Very small QR (under ${SMALL_QR_WARNING_CM.toFixed(1)} cm) may be harder for some phone cameras to scan.`}
+                      ? `Printed module size is ${moduleSizeMm.toFixed(2)} mm (below ${minModuleWarningMm.toFixed(2)} mm recommended) — small QRs may be harder to scan.`
+                      : `Very small QR (under ${SMALL_QR_WARNING_CM.toFixed(1)} cm) may be harder to scan.`}
                   </span>
                 </div>
               )}
@@ -999,13 +986,13 @@ export function PdfQrPlacementPanel({
                 <button
                   type="button"
                   onClick={() => setConfirmingReset(true)}
-                  className="ck-btn-secondary w-full py-2 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="ck-btn-secondary w-full py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Reset position</span>
                 </button>
               ) : (
-                <div className="bg-[var(--ck-surface)] border border-[var(--brand-gold-border)] rounded-xl p-2.5 space-y-2">
+                <div className="bg-[var(--ck-surface)] border border-[var(--brand-gold-border)] rounded-lg p-2 space-y-1.5">
                   <p className="text-[10px] font-semibold ck-text-main leading-snug">
                     Clear saved size &amp; position and reset to top-right?
                   </p>
@@ -1013,14 +1000,14 @@ export function PdfQrPlacementPanel({
                     <button
                       type="button"
                       onClick={handleConfirmResetPosition}
-                      className="ck-btn-primary flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold cursor-pointer"
+                      className="ck-btn-primary flex-1 py-1 px-2 rounded-md text-[10px] font-bold cursor-pointer"
                     >
                       Yes, reset
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmingReset(false)}
-                      className="ck-btn-secondary py-1.5 px-2.5 rounded-lg text-[10px] font-semibold cursor-pointer"
+                      className="ck-btn-secondary py-1 px-2 rounded-md text-[10px] font-semibold cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -1028,34 +1015,32 @@ export function PdfQrPlacementPanel({
                 </div>
               )}
 
-              <div className="pt-2 border-t ck-border-hairline space-y-2">
-                <label className="flex items-center gap-2 text-[11px] ck-text-muted cursor-pointer select-none leading-snug">
+              <div className="pt-1.5 border-t ck-border-hairline space-y-1">
+                <label className="flex items-center gap-1.5 text-[10px] ck-text-muted cursor-pointer select-none leading-snug">
                   <input
                     type="checkbox"
                     checked={showPreviewBorder}
                     onChange={(e) => setShowPreviewBorder(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#D9A441] dark:accent-[#E8B94F] rounded shrink-0"
+                    className="w-3 h-3 accent-[#D9A441] dark:accent-[#E8B94F] rounded shrink-0"
                   />
-                  <span>Show yellow border &amp; handle in preview</span>
+                  <span>Show border &amp; handle in preview</span>
                 </label>
 
                 {typeof safeMargin === 'boolean' && onSafeMarginChange && (
-                  <div className="space-y-1.5">
-                    <label className="flex items-start gap-2 text-[11px] ck-text-muted cursor-pointer select-none leading-snug">
+                  <div className="space-y-1">
+                    <label className="flex items-start gap-1.5 text-[10px] ck-text-muted cursor-pointer select-none leading-snug">
                       <input
                         type="checkbox"
                         checked={safeMargin}
                         onChange={(e) => onSafeMarginChange(e.target.checked)}
-                        className="w-3.5 h-3.5 mt-0.5 accent-[#D9A441] dark:accent-[#E8B94F] rounded shrink-0"
+                        className="w-3 h-3 mt-0.5 accent-[#D9A441] dark:accent-[#E8B94F] rounded shrink-0"
                       />
-                      <span>Add a safe quiet margin (recommended for printing and scanning)</span>
+                      <span>Safe quiet margin (recommended)</span>
                     </label>
                     {!safeMargin && (
-                      <div className="flex items-start gap-1.5 text-[10px] ck-gold-tint rounded-lg px-2 py-1.5 leading-snug">
+                      <div className="flex items-start gap-1 text-[10px] ck-gold-tint rounded-md px-1.5 py-1 leading-snug">
                         <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                        <span>
-                          Disabling the quiet margin can make some phone cameras struggle to detect the QR code.
-                        </span>
+                        <span>No margin can hinder scanning.</span>
                       </div>
                     )}
                   </div>
@@ -1065,10 +1050,10 @@ export function PdfQrPlacementPanel({
 
             {/* Pre-selected 1-click Copy-to-all prompt */}
             {copyAllOfferVisible && inspection.pageCount > 1 && placedPageSet.size < inspection.pageCount && (
-              <div className="ck-gold-tint rounded-xl p-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span className="text-[11px] font-semibold truncate">
+              <div className="ck-gold-tint rounded-lg p-2 flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1 min-w-0">
+                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <span className="text-[10px] font-semibold truncate">
                     Apply to all {inspection.pageCount} pages?
                   </span>
                 </div>
@@ -1076,7 +1061,7 @@ export function PdfQrPlacementPanel({
                   <button
                     type="button"
                     onClick={handleCopyToAllPages}
-                    className="ck-btn-primary px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer"
+                    className="ck-btn-primary px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer"
                   >
                     Apply
                   </button>
@@ -1096,7 +1081,7 @@ export function PdfQrPlacementPanel({
             )}
 
             {isDarkRegion && (
-              <div role="status" className="flex items-start gap-1.5 ck-gold-tint rounded-xl p-2.5 text-[11px] leading-snug">
+              <div role="status" className="flex items-start gap-1.5 ck-gold-tint rounded-lg p-2 text-[10px] leading-snug">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>
                   <strong>Dark area:</strong> move QR to a lighter area so phones can scan easily.
@@ -1105,7 +1090,7 @@ export function PdfQrPlacementPanel({
             )}
 
             {placements.length === 0 && (
-              <div className="text-[11px] ck-gold-tint rounded-xl px-3 py-2">
+              <div className="text-[10px] ck-gold-tint rounded-lg px-2.5 py-1.5">
                 Turn on <strong>Add QR on this page</strong> on at least one page to download.
               </div>
             )}
@@ -1115,35 +1100,35 @@ export function PdfQrPlacementPanel({
               type="button"
               disabled={!canDownload}
               onClick={() => void handleDownloadClick()}
-              className="ck-btn-primary w-full h-[48px] px-4 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer"
+              className="ck-btn-primary w-full h-[40px] px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
             >
               {downloading ? (
                 <>
-                  <Loader2 className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
                   <span>Preparing PDF...</span>
                 </>
               ) : uploadPending ? (
                 <>
-                  <Loader2 className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
                   <span>Uploading… (available soon)</span>
                 </>
               ) : !qrPngDataUrl ? (
                 <>
-                  <Loader2 className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
                   <span>Generating QR...</span>
                 </>
               ) : (
                 <>
-                  <Download className="w-4 h-4 text-[#D9A441] dark:text-[#0B0B0F]" />
+                  <Download className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F]" />
                   <span>Download PDF with QR</span>
                 </>
               )}
             </button>
 
             {downloadSuccess && !deletedMessage && (
-              <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3 py-2">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-2.5 py-1.5">
+                <span className="inline-flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
                   <span>PDF downloaded!</span>
                 </span>
                 {onDownloadAgain && (
@@ -1152,7 +1137,7 @@ export function PdfQrPlacementPanel({
                     onClick={onDownloadAgain}
                     className="underline hover:opacity-80 cursor-pointer inline-flex items-center gap-1"
                   >
-                    <RefreshCw className="w-3 h-3" />
+                    <RefreshCw className="w-2.5 h-2.5" />
                     <span>Save again</span>
                   </button>
                 )}
@@ -1161,17 +1146,17 @@ export function PdfQrPlacementPanel({
           </div>
 
           {/* 4. Collapsible Technical Accordions */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {/* Multi-page options */}
             <div className="ck-card-compact overflow-hidden">
               <button
                 type="button"
                 aria-expanded={multiPageOpen}
                 onClick={() => setMultiPageOpen((v) => !v)}
-                className="w-full px-3.5 py-2.5 flex items-center justify-between text-[11px] font-bold ck-text-main hover:bg-[var(--ck-surface-2)] transition cursor-pointer"
+                className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-bold ck-text-main hover:bg-[var(--ck-surface-2)] transition cursor-pointer"
               >
-                <span className="inline-flex items-center gap-2">
-                  <Layers className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#E8B94F]" />
+                <span className="inline-flex items-center gap-1.5">
+                  <Layers className="w-3 h-3 text-[#D9A441] dark:text-[#E8B94F]" />
                   <span>Multi-page options</span>
                 </span>
                 {multiPageOpen ? (
@@ -1182,15 +1167,15 @@ export function PdfQrPlacementPanel({
               </button>
 
               {multiPageOpen && (
-                <div className="p-3 space-y-2 border-t ck-border-hairline">
-                  <div className="grid grid-cols-1 gap-1.5">
+                <div className="p-2.5 space-y-1.5 border-t ck-border-hairline">
+                  <div className="grid grid-cols-1 gap-1">
                     <button
                       type="button"
                       disabled={
                         currentPageIndex >= inspection.pageCount - 1 || placements.length === 0
                       }
                       onClick={handleCopyToNextPage}
-                      className="ck-btn-secondary w-full py-2 px-3 rounded-xl text-[11px] font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-left"
+                      className="ck-btn-secondary w-full py-1.5 px-2.5 rounded-lg text-[11px] font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-left"
                     >
                       Copy to next page
                     </button>
@@ -1198,7 +1183,7 @@ export function PdfQrPlacementPanel({
                       type="button"
                       disabled={inspection.pageCount <= 1 || placements.length === 0}
                       onClick={handleCopyToAllPages}
-                      className="ck-btn-secondary w-full py-2 px-3 rounded-xl text-[11px] font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-left"
+                      className="ck-btn-secondary w-full py-1.5 px-2.5 rounded-lg text-[11px] font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-left"
                     >
                       Copy to all pages
                     </button>
@@ -1206,14 +1191,14 @@ export function PdfQrPlacementPanel({
                       type="button"
                       disabled={!hasQrOnCurrentPage}
                       onClick={handleRemoveFromCurrentPage}
-                      className="w-full py-2 px-3 rounded-xl border border-rose-500/30 hover:bg-rose-500/10 text-[11px] font-bold text-rose-600 dark:text-rose-400 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-left transition"
+                      className="w-full py-1.5 px-2.5 rounded-lg border border-rose-500/30 hover:bg-rose-500/10 text-[11px] font-bold text-rose-600 dark:text-rose-400 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-left transition"
                     >
                       Remove from this page
                     </button>
                   </div>
 
                   {inspection.pageCount > 2 && (
-                    <div className="flex items-center gap-1.5 pt-2 border-t ck-border-hairline">
+                    <div className="flex items-center gap-1.5 pt-1.5 border-t ck-border-hairline">
                       <input
                         type="number"
                         min={1}
@@ -1221,13 +1206,13 @@ export function PdfQrPlacementPanel({
                         value={copyPageInput}
                         onChange={(e) => setCopyPageInput(e.target.value)}
                         aria-label="Copy to page number"
-                        className="ck-input w-14 px-2 py-1.5 text-[11px] font-mono font-bold text-center"
+                        className="ck-input w-12 px-1.5 py-1 text-[11px] font-mono font-bold text-center"
                       />
                       <button
                         type="button"
                         disabled={placements.length === 0}
                         onClick={handleCopyToPageNumber}
-                        className="ck-btn-secondary flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40"
+                        className="ck-btn-secondary flex-1 py-1 px-2 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40"
                       >
                         <Plus className="w-3 h-3" />
                         <span>Copy to Page {copyPageInput}</span>
@@ -1244,10 +1229,10 @@ export function PdfQrPlacementPanel({
                 type="button"
                 aria-expanded={placedListOpen}
                 onClick={() => setPlacedListOpen((v) => !v)}
-                className="w-full px-3.5 py-2.5 flex items-center justify-between text-[11px] font-bold ck-text-main hover:bg-[var(--ck-surface-2)] transition cursor-pointer"
+                className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-bold ck-text-main hover:bg-[var(--ck-surface-2)] transition cursor-pointer"
               >
-                <span className="inline-flex items-center gap-2">
-                  <QrCode className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#E8B94F]" />
+                <span className="inline-flex items-center gap-1.5">
+                  <QrCode className="w-3 h-3 text-[#D9A441] dark:text-[#E8B94F]" />
                   <span>Placed QR codes ({placements.length})</span>
                 </span>
                 {placedListOpen ? (
@@ -1258,9 +1243,9 @@ export function PdfQrPlacementPanel({
               </button>
 
               {placedListOpen && (
-                <div className="p-2.5 border-t ck-border-hairline max-h-40 overflow-y-auto space-y-1.5">
+                <div className="p-2 border-t ck-border-hairline max-h-36 overflow-y-auto space-y-1">
                   {placements.length === 0 ? (
-                    <p className="text-[11px] ck-text-muted py-2 text-center">
+                    <p className="text-[11px] ck-text-muted py-1.5 text-center">
                       No pages have a QR yet.
                     </p>
                   ) : (
@@ -1271,7 +1256,7 @@ export function PdfQrPlacementPanel({
                       return (
                         <div
                           key={p.id}
-                          className={`flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
+                          className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-[11px] transition ${
                             isSelected
                               ? 'ck-gold-tint'
                               : 'ck-surface-recessed ck-text-muted'
@@ -1311,10 +1296,10 @@ export function PdfQrPlacementPanel({
                   type="button"
                   aria-expanded={linkSectionOpen}
                   onClick={() => setLinkSectionOpen((v) => !v)}
-                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-[11px] font-bold ck-text-main hover:bg-[var(--ck-surface-2)] transition cursor-pointer"
+                  className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-bold ck-text-main hover:bg-[var(--ck-surface-2)] transition cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-2">
-                    <KeyRound className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#E8B94F]" />
+                  <span className="inline-flex items-center gap-1.5">
+                    <KeyRound className="w-3 h-3 text-[#D9A441] dark:text-[#E8B94F]" />
                     <span>Short link &amp; delete token</span>
                   </span>
                   {linkSectionOpen ? (

@@ -150,10 +150,10 @@ export function PdfPageCanvas({
 
   const rawScaleAt100 = 96 / 72;
   const isDesktopViewport = viewportSize.width >= 1024;
-  // Keep default compact fit <= ~58% of viewport height so preview + controls stay visible together
+  // Keep default compact fit ~54-56% of viewport height so preview + controls stay visible together
   const maxFitHeightPx = isDesktopViewport
-    ? Math.max(280, Math.min(620, Math.round(viewportSize.height * 0.58)))
-    : Math.max(240, Math.round(viewportSize.height * 0.54));
+    ? Math.max(260, Math.min(580, Math.round(viewportSize.height * 0.55)))
+    : Math.max(240, Math.round(viewportSize.height * 0.52));
   const fitCapWidth = Math.max(200, Math.min(maxBaseWidthPx, containerWidth - 4));
   const fitScaleByW = fitCapWidth / Math.max(1, pageGeom.displayedWidthPt);
   const fitScaleByH = maxFitHeightPx / Math.max(1, pageGeom.displayedHeightPt);

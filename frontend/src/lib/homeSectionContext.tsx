@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -27,18 +28,18 @@ export function HomeSectionProvider({ children }: { children: ReactNode }) {
   const [homeSection, setHomeSectionState] = useState<HomeSection>(() =>
     loadHomeSection(searchParams.get('section'))
   );
+  const lastUrlSectionRef = useRef<string | null>(searchParams.get('section'));
 
-  // Sync URL ?section= param whenever on '/' and url changes (e.g., back/forward navigation)
+  // Sync URL ?section= param on '/' when navigation changes searchParams (e.g. browser back/forward)
   useEffect(() => {
     if (pathname !== '/') return;
     const urlParam = searchParams.get('section');
-    if (urlParam) {
-      const resolved = loadHomeSection(urlParam);
-      if (resolved !== homeSection) {
-        setHomeSectionState(resolved);
-      }
-    }
-  }, [pathname, searchParams, homeSection]);
+    if (urlParam === lastUrlSectionRef.current) return;
+    lastUrlSectionRef.current = urlParam;
+    const resolved = urlParam ? loadHomeSection(urlParam) : 'generate';
+    saveHomeSection(resolved);
+    setHomeSectionState(resolved);
+  }, [pathname, searchParams]);
 
   // Keep ?section= synced on '/'
   useEffect(() => {
@@ -49,11 +50,13 @@ export function HomeSectionProvider({ children }: { children: ReactNode }) {
       if (currentUrlSection !== null) {
         const next = new URLSearchParams(searchParams);
         next.delete('section');
+        lastUrlSectionRef.current = null;
         setSearchParams(next, { replace: true });
       }
     } else if (currentUrlSection !== homeSection) {
       const next = new URLSearchParams(searchParams);
       next.set('section', homeSection);
+      lastUrlSectionRef.current = homeSection;
       setSearchParams(next, { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -64,10 +67,21 @@ export function HomeSectionProvider({ children }: { children: ReactNode }) {
       saveHomeSection(section);
       setHomeSectionState(section);
       if (pathname !== '/') {
+        lastUrlSectionRef.current = section === 'generate' ? null : section;
         navigate(section === 'generate' ? '/' : `/?section=${section}`);
+      } else {
+        const next = new URLSearchParams(searchParams);
+        if (section === 'generate') {
+          next.delete('section');
+          lastUrlSectionRef.current = null;
+        } else {
+          next.set('section', section);
+          lastUrlSectionRef.current = section;
+        }
+        setSearchParams(next, { replace: true });
       }
     },
-    [navigate, pathname]
+    [navigate, pathname, searchParams, setSearchParams]
   );
 
   return (
