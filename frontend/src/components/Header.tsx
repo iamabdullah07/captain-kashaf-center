@@ -24,7 +24,7 @@ export function Header() {
   }
 
   return (
-    <header className="sticky top-0 z-40 border-b ck-border-hairline bg-[color-mix(in_srgb,var(--ck-surface)_88%,transparent)] backdrop-blur-xl transition-colors duration-200">
+    <header className="ck-header sticky top-0 z-40 border-b ck-border-hairline bg-[color-mix(in_srgb,var(--ck-surface)_88%,transparent)] backdrop-blur-xl transition-colors duration-200">
       <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-3">
         {/* Brand Monogram + Title */}
         <Link

@@ -10,7 +10,8 @@
     --brand-gold-soft: #fbf3de;
     --brand-gold-border: rgba(217, 164, 65, 0.35);
 
-    --ck-canvas: #f6f8fc;
+    --page-bg: #D0F0C0;
+    --ck-canvas: var(--page-bg);
     --ck-canvas-desk: #e9edf5;
     --ck-surface: #ffffff;
     --ck-surface-2: #f1f4fa;
@@ -118,15 +119,22 @@
   box-shadow: var(--ck-shadow-card);
 }
 
-/* Light-mode only: stronger card edge visibility.
+/* Light-mode only: page background, opaque navbar, and stronger card edge visibility.
    Scoped to html:not(.dark) so dark mode is pixel-identical to before. */
-html:not(.dark) .ck-card {
-  border-color: var(--card-border);
-  box-shadow: var(--card-shadow);
+html:not(.dark),
+html:not(.dark) body,
+html:not(.dark) .ck-app-shell {
+  background-color: var(--page-bg);
 }
 
+html:not(.dark) .ck-header {
+  background-color: var(--ck-surface);
+}
+
+html:not(.dark) .ck-card,
 html:not(.dark) .ck-card-compact {
-  border-color: var(--card-border);
+  background-color: var(--ck-surface);
+  border: 1px solid var(--card-border);
   box-shadow: var(--card-shadow);
 }
 
