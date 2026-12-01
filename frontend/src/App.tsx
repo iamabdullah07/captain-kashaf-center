@@ -47,7 +47,7 @@ export function App() {
         <AdminShellProvider>
           <HomeSectionProvider>
             <RouteMetaManager />
-            <div className="min-h-screen flex flex-col bg-[var(--ck-canvas)] text-[var(--ck-text)] transition-colors duration-200">
+            <div className="ck-app-shell min-h-screen flex flex-col bg-[var(--ck-canvas)] text-[var(--ck-text)] transition-colors duration-200">
               <InstallBanner />
               <Header />
               <div className="flex-1">
