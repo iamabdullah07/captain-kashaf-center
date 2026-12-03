@@ -17,6 +17,7 @@ import {
   normalizeExtractedName,
   normalizeNationalityDemonym,
   pickPriorityId,
+  resolveGivenFirstNameOrder,
   resolveNationalityForDocument,
 } from '../src/services/extractionNormalizer';
 import { decodeTextBytesSmart } from '../src/services/geminiExtractor';
@@ -1194,5 +1195,51 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     expect(normalizeExtractedName('ال'.repeat(10000))).toBeTruthy();
     expect(normalizeNationalityDemonym('constructor')).toBe('');
     expect(normalizeNationalityDemonym('__proto__')).toBe('');
+  });
+
+  it('orders extracted holder names as Given Name first and Surname last', () => {
+    // 1. Separate given_name and surname override Surname-first raw name
+    expect(
+      resolveGivenFirstNameOrder({
+        rawName: 'Khan Muhammad Ali',
+        givenName: 'Muhammad Ali',
+        surname: 'Khan',
+      })
+    ).toBe('Muhammad Ali Khan');
+
+    // 2. Builds full name when rawName is empty but given_name and surname are present
+    expect(
+      resolveGivenFirstNameOrder({
+        rawName: '',
+        givenName: 'Ahmed',
+        surname: 'Al-Qahtani',
+      })
+    ).toBe('Ahmed Al-Qahtani');
+
+    // 3. Reorders "SURNAME, GIVEN NAME" comma format while keeping generational suffixes
+    expect(resolveGivenFirstNameOrder({ rawName: 'KHAN, MUHAMMAD ALI' })).toBe('MUHAMMAD ALI KHAN');
+    expect(resolveGivenFirstNameOrder({ rawName: 'John Smith, Jr.' })).toBe('John Smith, Jr.');
+
+    // 4. Cross-checks passport MRZ line 1 (P<CCCSURNAME<<GIVEN<NAMES) and flips Surname-first names
+    expect(
+      resolveGivenFirstNameOrder({
+        rawName: 'Khan Muhammad Ali',
+        mrzLine1: 'P<PAKKHAN<<MUHAMMAD<ALI<<<<<<<<<<<<<<<<<<<<<',
+      })
+    ).toBe('Muhammad Ali Khan');
+
+    // 5. Full normalizeExtractedDocument integration preserves Given Name first
+    const doc = normalizeExtractedDocument({
+      name: 'KHAN, MUHAMMAD ALI',
+      given_name: 'MUHAMMAD ALI',
+      surname: 'KHAN',
+      passport_number: 'AB1234567',
+      nationality: 'PAKISTAN',
+      mrz_line1: 'P<PAKKHAN<<MUHAMMAD<ALI<<<<<<<<<<<<<<<<<<<<<',
+      confidence: 0.96,
+    });
+    expect(doc.name).toBe('MUHAMMAD ALI KHAN');
+    expect(doc.idType).toBe('passport');
+    expect(doc.needsReview).toBeUndefined();
   });
 });

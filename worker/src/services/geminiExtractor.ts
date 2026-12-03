@@ -58,7 +58,15 @@ const EXTRACTION_DOC_ITEM_SCHEMA = {
     },
     name: {
       type: 'string',
-      description: 'Holder full name printed in English/Latin if present on document, else empty string if Arabic-only or unclear.',
+      description: 'Holder full name printed in English/Latin ordered as Given Name(s) first and Surname last (e.g. "Muhammad Ali Khan", NEVER "Khan Muhammad Ali" or "Khan, Muhammad Ali"); empty string if Arabic-only or unclear.',
+    },
+    given_name: {
+      type: 'string',
+      description: 'Holder given/first name(s) in English/Latin if printed separately on the document (e.g. "Given Name(s)" field on a passport); empty string if not separate or unclear.',
+    },
+    surname: {
+      type: 'string',
+      description: 'Holder surname/family/last name in English/Latin if printed separately on the document (e.g. "Surname" field on a passport); empty string if not separate or unclear.',
     },
     original_script_name: {
       type: 'string',
@@ -140,7 +148,7 @@ const EXTRACTION_RULES = [
   '1. READ ACCURATELY WITHOUT GUESSING: Transcribe every visible character accurately. NEVER guess, hallucinate, or invent unclear or obscured characters. If any value (name, ID number, nationality) is blurry, cut off, or unclear, return empty string "" for that field and add "name", "id_number", or "nationality" to unclear_fields.',
   '2. ARABIC DOCUMENTS (SUCH AS SAUDI IQAMA CARDS): Read all Arabic values accurately in their original Arabic script: put the exact Arabic holder name in original_script_name and the exact Arabic nationality (الجنسية / البلد) in original_script_nationality. If an English name is also clearly printed on the card, transcribe that printed English name verbatim in name; if NO English name is printed on the card, leave name as "" (do NOT invent an English spelling — backend transliteration handles it). Similarly for Arabic nationality, do NOT translate or guess an English country/demonym — leave nationality as "" unless English nationality text is printed verbatim on the card.',
   '3. NON-ARABIC DOCUMENTS: When the document has no Arabic script, transcribe Name, Document Number, and Nationality verbatim as printed (e.g. "PAKISTAN", "Pakistani", "USA", "UNITED STATES OF AMERICA", "Bangladesh", "Bangladeshi") without translating or normalizing.',
-  '4. HOLDER NAME vs NOISE: Extract ONLY the person/holder name (Name, Full Name, الاسم, الإسم, اسم المقيم, اسم العامل). Never pick sponsor/employer (الكفيل, صاحب العمل, Sponsor, Employer), profession (المهنة), religion (الديانة, مسلم, الإسلام), city (الرياض, جدة, الدمام), or document headers (المملكة العربية السعودية, Kingdom of Saudi Arabia, وزارة الداخلية).',
+  '4. HOLDER NAME & GIVEN-NAME-FIRST ORDER: Extract ONLY the person/holder name (Name, Full Name, Given Name, Surname, الاسم, الإسم, اسم المقيم, اسم العامل). Always output the full name with Given Name(s) FIRST and Surname LAST ("<Given Name(s)> <Surname>"), even when the document prints Surname above Given Name(s), uses "Surname, Given Name", or encodes "SURNAME<<GIVEN<NAMES" in passport MRZ. When separate Given Name and Surname fields appear, also populate given_name and surname, and combine them into name as "<given_name> <surname>". Never pick sponsor/employer (الكفيل, صاحب العمل, Sponsor, Employer), profession (المهنة), religion (الديانة, مسلم, الإسلام), city (الرياض, جدة, الدمام), or document headers (المملكة العربية السعودية, Kingdom of Saudi Arabia, وزارة الداخلية).',
   '5. ID NUMBERS, DIGITS & PASSPORT MRZ CROSS-CHECK: Place each printed ID number in its matching field (Passport -> passport_number; Iqama/Resident ID -> iqama_number; National ID/CNIC/Emirates ID -> national_id_number; Visa -> visa_number), never confusing dates (تاريخ الميلاد, تاريخ الانتهاء, تاريخ الإصدار) with ID numbers. Whether digits are printed in Eastern Arabic (٠١٢٣٤٥٦٧٨٩) or Western ASCII (0123456789), keep exact left-to-right digit order and full length (including leading zeros) and convert Eastern Arabic digits to 0-9 when transcribing numbers/dates. For passports ONLY, if two clear ICAO MRZ lines are printed and individually legible, transcribe mrz_line1, mrz_line2, and mrz_document_number verbatim from this image without altering the printed ID; for Iqama/ID cards or whenever no clear MRZ is visible in this image, leave mrz_line1, mrz_line2, and mrz_document_number blank ("").',
   '6. TABLES & SPREADSHEETS: If the input is a spreadsheet, CSV, or Word table with multiple rows of people, return one entry per person row (skipping header/title rows).',
 ];

@@ -19,6 +19,8 @@ export interface RawGeminiExtractedDoc {
   page_number?: number | null;
   is_arabic_document?: boolean | null;
   name?: string | null;
+  given_name?: string | null;
+  surname?: string | null;
   original_script_name?: string | null;
   arabic_name?: string | null;
   passport_number?: string | null;
@@ -172,6 +174,111 @@ export function normalizeExtractedName(raw: string | null | undefined): string {
   if (!/\p{L}{2,}/u.test(trimmed)) return '';
 
   return normalizeEasternArabicDigits(trimmed);
+}
+
+const GENERATIONAL_NAME_SUFFIXES = new Set(['JR', 'JR.', 'SR', 'SR.', 'II', 'III', 'IV', 'V']);
+
+function tokenizeNameWords(value: string): string[] {
+  return value
+    .replace(/,/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function tokensEqualIgnoreCase(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].toUpperCase() !== b[i].toUpperCase()) return false;
+  }
+  return true;
+}
+
+/**
+ * Parses surname and given name tokens from a valid ICAO 9303 TD3 passport MRZ line 1
+ * (`P<CCCSURNAME<<GIVEN<NAMES...`). Returns null if MRZ line 1 is missing or invalid.
+ */
+function parseMrzLine1NameParts(rawLine1: string | null | undefined): {
+  surnameTokens: string[];
+  givenTokens: string[];
+} | null {
+  if (!isValidPassportMrzLine1(rawLine1)) return null;
+  const line1 = normalizeEasternArabicDigits(cleanWhitespaceOnly(rawLine1, 128))
+    .replace(/\s+/g, '')
+    .toUpperCase();
+  const nameField = line1.slice(5);
+  const sepIdx = nameField.indexOf('<<');
+  if (sepIdx <= 0) return null;
+
+  const surnameTokens = nameField
+    .slice(0, sepIdx)
+    .split('<')
+    .filter(Boolean);
+  const givenTokens = nameField
+    .slice(sepIdx + 2)
+    .split('<')
+    .filter(Boolean);
+
+  if (surnameTokens.length === 0 || givenTokens.length === 0) return null;
+  return { surnameTokens, givenTokens };
+}
+
+/**
+ * Ensures an extracted Latin/English holder name is ordered as `<Given Name(s)> <Surname>`
+ * rather than `<Surname> <Given Name(s)>` or `<Surname>, <Given Name(s)>`.
+ */
+export function resolveGivenFirstNameOrder(params: {
+  rawName: string;
+  givenName?: string | null;
+  surname?: string | null;
+  mrzLine1?: string | null;
+}): string {
+  const cleanName = normalizeExtractedName(params.rawName);
+  const cleanGiven = normalizeExtractedName(params.givenName);
+  const cleanSurname = normalizeExtractedName(params.surname);
+
+  const latinGiven = cleanGiven && !containsArabicScript(cleanGiven) ? cleanGiven : '';
+  const latinSurname = cleanSurname && !containsArabicScript(cleanSurname) ? cleanSurname : '';
+
+  // 1. If Gemini provided separate given_name and surname, prefer `<Given> <Surname>`
+  // unless `cleanName` already matches `<Given> <Surname>` (preserving its casing).
+  if (latinGiven && latinSurname) {
+    const givenFirstTokens = [...tokenizeNameWords(latinGiven), ...tokenizeNameWords(latinSurname)];
+    if (cleanName && tokensEqualIgnoreCase(tokenizeNameWords(cleanName), givenFirstTokens)) {
+      return cleanName.replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+    if (tokensEqualIgnoreCase([latinGiven], [latinSurname])) {
+      return cleanName || latinGiven;
+    }
+    return `${latinGiven} ${latinSurname}`.replace(/\s+/g, ' ').trim();
+  }
+
+  if (!cleanName) {
+    return latinGiven || latinSurname || '';
+  }
+
+  // 2. Handle explicit "SURNAME, GIVEN NAME" comma format (excluding generational suffixes like ", Jr.")
+  const commaParts = cleanName.split(',').map((p) => p.trim()).filter(Boolean);
+  if (commaParts.length === 2) {
+    const [firstPart, secondPart] = commaParts;
+    if (!GENERATIONAL_NAME_SUFFIXES.has(secondPart.toUpperCase())) {
+      return `${secondPart} ${firstPart}`.replace(/\s+/g, ' ').trim();
+    }
+  }
+
+  // 3. Cross-check against passport MRZ line 1 (which encodes SURNAME<<GIVEN<NAMES)
+  const mrzParts = parseMrzLine1NameParts(params.mrzLine1);
+  if (mrzParts && !tokensEqualIgnoreCase(mrzParts.surnameTokens, mrzParts.givenTokens)) {
+    const nameTokens = tokenizeNameWords(cleanName);
+    const reversedOrder = [...mrzParts.surnameTokens, ...mrzParts.givenTokens];
+    if (tokensEqualIgnoreCase(nameTokens, reversedOrder)) {
+      const surnameLen = mrzParts.surnameTokens.length;
+      const reordered = [...nameTokens.slice(surnameLen), ...nameTokens.slice(0, surnameLen)];
+      return reordered.join(' ');
+    }
+  }
+
+  return cleanName;
 }
 
 export interface CheckedIdResult {
@@ -538,7 +645,14 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
     const cleanOrigName = normalizeExtractedName(raw.original_script_name ?? raw.arabic_name);
 
     const primaryIsArabic = Boolean(cleanPrimaryName && containsArabicScript(cleanPrimaryName));
-    const englishPrintedName = primaryIsArabic ? '' : cleanPrimaryName;
+    const englishPrintedName = primaryIsArabic
+      ? ''
+      : resolveGivenFirstNameOrder({
+          rawName: cleanPrimaryName,
+          givenName: raw.given_name,
+          surname: raw.surname,
+          mrzLine1: raw.mrz_line1,
+        });
     const arabicName = cleanOrigName || (primaryIsArabic ? cleanPrimaryName : '');
 
     if (englishPrintedName) {

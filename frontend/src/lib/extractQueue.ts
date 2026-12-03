@@ -4,7 +4,7 @@ import { normalizeIdKeyForGrouping, type ExtractTableRow } from './extractHelper
 export const DEFAULT_EXTRACTION_CONCURRENCY = 8;
 export const MAX_EXTRACTION_CONCURRENCY = 10;
 export const EXTRACTION_MAX_RETRIES = 2;
-export const EXTRACT_PROMPT_VERSION = 'v5-strict-mrz-passport-only';
+export const EXTRACT_PROMPT_VERSION = 'v6-given-name-first';
 
 export function resolveExtractionConcurrency(requested?: number): number {
   const base =
