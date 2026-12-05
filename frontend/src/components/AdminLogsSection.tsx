@@ -73,6 +73,7 @@ function getTriggerLabel(trigger: string): string {
 }
 
 function describeLoginRow(attempt: LoginAttemptItem): string {
+  if (attempt.event) return attempt.event;
   return attempt.success
     ? 'Successful owner dashboard sign-in'
     : 'Rejected sign-in attempt (invalid credentials)';

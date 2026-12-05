@@ -372,6 +372,33 @@ export interface LoginAttemptItem {
   time: number;
   ip: string;
   success: number;
+  event?: string | null;
+}
+
+export interface EmailChangeStatusResponse {
+  maskedEmail: string;
+  emailLastChangedAt: number | null;
+  nextAllowedAt: number | null;
+  canChange: boolean;
+  resendCooldownRemaining: number;
+}
+
+export interface RequestEmailChangeOtpResponse {
+  ok: boolean;
+  maskedCurrentEmail: string;
+  maskedNewEmail: string;
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+  emailSent: boolean;
+}
+
+export interface VerifyEmailChangeOtpResponse {
+  ok: boolean;
+  maskedEmail: string;
+  emailLastChangedAt: number;
+  nextAllowedAt: number;
+  revokedOtherSessions: boolean;
+  message: string;
 }
 
 export interface AdminFileItem {
@@ -723,6 +750,17 @@ export const adminApi = {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword, revokeOtherSessions }),
     }),
+  emailChangeStatus: () => adminFetch<EmailChangeStatusResponse>('/email-change/status'),
+  requestEmailChangeOtp: (newEmail: string, currentPassword: string) =>
+    adminFetch<RequestEmailChangeOtpResponse>('/email-change/request-otp', {
+      method: 'POST',
+      body: JSON.stringify({ newEmail, currentPassword }),
+    }),
+  verifyEmailChangeOtp: (otp: string, revokeOtherSessions = false) =>
+    adminFetch<VerifyEmailChangeOtpResponse>('/email-change/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ otp, revokeOtherSessions }),
+    }),
   sessions: () => adminFetch<{ sessions: AdminSessionSummary[] }>('/sessions'),
   revokeSession: (sessionId: string) =>
     adminFetch<{ ok: boolean; revokedCurrent: boolean }>(
@@ -805,6 +843,8 @@ export interface ExtractedDocumentRecord {
   dates?: string[];
   mrzMismatch?: boolean;
   mrzDocumentNumber?: string;
+  nameOrderUnverified?: boolean;
+  autoTransliterated?: boolean;
   needsReview?: boolean;
   unclearFields?: string[];
   unknownNationality?: boolean;

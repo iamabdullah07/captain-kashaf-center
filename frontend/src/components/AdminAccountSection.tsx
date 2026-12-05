@@ -1,10 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Laptop, LogOut, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  KeyRound,
+  Laptop,
+  LogOut,
+  Mail,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import {
   adminApi,
   isAdminUnauthorizedError,
   MIN_ADMIN_PASSWORD_LENGTH,
   type AdminSessionSummary,
+  type EmailChangeStatusResponse,
 } from '../lib/api';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PasswordInput } from './PasswordInput';
@@ -36,6 +47,36 @@ export function AdminAccountSection({
   const [confirmRevokeAll, setConfirmRevokeAll] = useState<'everywhere' | 'others' | null>(null);
   const [revoking, setRevoking] = useState(false);
 
+  // Change Owner Email state
+  const [emailStatus, setEmailStatus] = useState<EmailChangeStatusResponse | null>(null);
+  const [newEmail, setNewEmail] = useState('');
+  const [emailPassword, setEmailPassword] = useState('');
+  const [otpStep, setOtpStep] = useState<'request' | 'verify' | 'done'>('request');
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [revokeOthersOnEmail, setRevokeOthersOnEmail] = useState(false);
+  const [emailChangeResult, setEmailChangeResult] = useState<{
+    maskedEmail: string;
+    revokedOtherSessions: boolean;
+  } | null>(null);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+
+  const loadEmailStatus = useCallback(async () => {
+    try {
+      const res = await adminApi.emailChangeStatus();
+      setEmailStatus(res);
+      if (res.resendCooldownRemaining > 0) {
+        setResendCooldown(res.resendCooldownRemaining);
+      }
+    } catch (err) {
+      if (isAdminUnauthorizedError(err)) {
+        onSessionExpired();
+      }
+    }
+  }, [onSessionExpired]);
+
   const loadSessions = useCallback(async () => {
     setLoadingSessions(true);
     try {
@@ -54,7 +95,103 @@ export function AdminAccountSection({
 
   useEffect(() => {
     void loadSessions();
-  }, [loadSessions, refreshNonce]);
+    void loadEmailStatus();
+  }, [loadSessions, loadEmailStatus, refreshNonce]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
+
+  const handleRequestEmailOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    onError(null);
+    onNotice(null);
+    setSendingOtp(true);
+    try {
+      const res = await adminApi.requestEmailChangeOtp(newEmail.trim(), emailPassword);
+      setOtpStep('verify');
+      setOtpDigits(['', '', '', '', '', '']);
+      setResendCooldown(res.resendCooldownSeconds || 60);
+      onNotice(
+        res.emailSent
+          ? `6-digit verification code sent to ${res.maskedCurrentEmail}.`
+          : `OTP generated for ${res.maskedCurrentEmail} (email provider not configured).`
+      );
+      window.setTimeout(() => otpRefs.current[0]?.focus(), 50);
+    } catch (err) {
+      if (isAdminUnauthorizedError(err)) {
+        onSessionExpired();
+        return;
+      }
+      onError(err instanceof Error ? err.message : 'Failed to send verification code.');
+      await loadEmailStatus();
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleOtpDigitChange = (index: number, raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '');
+    if (digitsOnly.length > 1) {
+      const next = [...otpDigits];
+      for (let i = 0; i < 6 && index + i < 6; i++) {
+        next[index + i] = digitsOnly[i] ?? '';
+      }
+      setOtpDigits(next);
+      const focusIdx = Math.min(5, index + digitsOnly.length);
+      otpRefs.current[focusIdx]?.focus();
+      return;
+    }
+    const next = [...otpDigits];
+    next[index] = digitsOnly;
+    setOtpDigits(next);
+    if (digitsOnly && index < 5) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    }
+  };
+
+  const handleVerifyEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    onError(null);
+    onNotice(null);
+    const code = otpDigits.join('');
+    if (!/^\d{6}$/.test(code)) {
+      onError('Please enter all 6 digits of the verification code.');
+      return;
+    }
+    setVerifyingOtp(true);
+    try {
+      const res = await adminApi.verifyEmailChangeOtp(code, revokeOthersOnEmail);
+      setEmailChangeResult({
+        maskedEmail: res.maskedEmail,
+        revokedOtherSessions: res.revokedOtherSessions,
+      });
+      setOtpStep('done');
+      setNewEmail('');
+      setEmailPassword('');
+      setOtpDigits(['', '', '', '', '', '']);
+      onNotice(res.message);
+      await Promise.all([loadEmailStatus(), loadSessions()]);
+    } catch (err) {
+      if (isAdminUnauthorizedError(err)) {
+        onSessionExpired();
+        return;
+      }
+      onError(err instanceof Error ? err.message : 'Failed to verify OTP.');
+    } finally {
+      setVerifyingOtp(false);
+    }
+  };
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,10 +274,12 @@ export function AdminAccountSection({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Left column: Change Password + Change Owner Email */}
+      <div className="lg:col-span-5 space-y-5">
       {/* Change Password */}
       <form
         onSubmit={handleChangePassword}
-        className="lg:col-span-5 rc-card p-6 space-y-4"
+        className="rc-card p-6 space-y-4"
       >
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl bg-[var(--rc-gold-soft)] border border-[var(--rc-gold-border)] text-[var(--rc-gold)] flex items-center justify-center shrink-0">
@@ -216,6 +355,175 @@ export function AdminAccountSection({
           {changingPassword ? 'Updating Password...' : 'Update Owner Password'}
         </button>
       </form>
+
+      {/* Change Owner Email */}
+      <div className="rc-card p-6 space-y-4">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[var(--rc-gold-soft)] border border-[var(--rc-gold-border)] text-[var(--rc-gold)] flex items-center justify-center shrink-0">
+            <Mail className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="font-editorial text-xl font-medium text-[var(--rc-text)]">
+              Change Owner Email
+            </h3>
+            <p className="text-xs text-[var(--rc-text-muted)] font-mono">
+              Current: {emailStatus?.maskedEmail ?? ownerEmail}
+            </p>
+          </div>
+        </div>
+
+        {emailStatus && !emailStatus.canChange && emailStatus.nextAllowedAt && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 flex items-start gap-2">
+            <Clock className="w-4 h-4 text-[var(--rc-gold)] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-[var(--rc-text)]">7-day change limit active</p>
+              <p className="text-[var(--rc-text-muted)] mt-0.5">
+                Next allowed change:{' '}
+                <span className="font-mono text-[var(--rc-text)]">
+                  {new Date(emailStatus.nextAllowedAt).toLocaleString()}
+                </span>
+              </p>
+            </div>
+          </div>
+        )}
+
+        {otpStep === 'request' && (
+          <form onSubmit={handleRequestEmailOtp} className="space-y-3.5">
+            <div className="space-y-1.5">
+              <label htmlFor="acc-new-email" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
+                New Owner Email
+              </label>
+              <input
+                id="acc-new-email"
+                type="email"
+                required
+                disabled={emailStatus ? !emailStatus.canChange : false}
+                placeholder="new-owner@example.com"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                className="rc-input disabled:opacity-50"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="acc-email-pw" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
+                Current Password
+              </label>
+              <PasswordInput
+                id="acc-email-pw"
+                required
+                disabled={emailStatus ? !emailStatus.canChange : false}
+                autoComplete="current-password"
+                value={emailPassword}
+                onChange={(e) => setEmailPassword(e.target.value)}
+                className="rc-input disabled:opacity-50"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={sendingOtp || (emailStatus ? !emailStatus.canChange : false) || resendCooldown > 0}
+              className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {sendingOtp
+                ? 'Sending 6-Digit OTP...'
+                : resendCooldown > 0
+                ? `Wait ${resendCooldown}s to Send OTP`
+                : 'Send OTP to Current Email'}
+            </button>
+          </form>
+        )}
+
+        {otpStep === 'verify' && (
+          <form onSubmit={handleVerifyEmailOtp} className="space-y-4">
+            <p className="text-xs text-[var(--rc-text-muted)]">
+              Enter the 6-digit code sent to{' '}
+              <span className="font-mono text-[var(--rc-text)]">{emailStatus?.maskedEmail}</span>.
+              Code expires in 10 minutes.
+            </p>
+
+            <div className="grid grid-cols-6 gap-2" aria-label="6-digit OTP input">
+              {otpDigits.map((digit, idx) => (
+                <input
+                  key={idx}
+                  ref={(el) => {
+                    otpRefs.current[idx] = el;
+                  }}
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  aria-label={`OTP digit ${idx + 1}`}
+                  value={digit}
+                  onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                  onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                  className="rc-input text-center font-mono text-lg font-bold py-2.5 px-1 border-[var(--rc-gold-border)] focus:border-[var(--rc-gold)]"
+                />
+              ))}
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-[var(--rc-text-muted)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={revokeOthersOnEmail}
+                onChange={(e) => setRevokeOthersOnEmail(e.target.checked)}
+                className="w-4 h-4 rounded accent-[#D9A441] cursor-pointer"
+              />
+              <span>Sign out all other devices after updating email</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={verifyingOtp || otpDigits.join('').length !== 6}
+              className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {verifyingOtp ? 'Verifying OTP...' : 'Verify & Update Email'}
+            </button>
+
+            <div className="flex items-center justify-between text-xs pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setOtpStep('request');
+                  setOtpDigits(['', '', '', '', '', '']);
+                }}
+                className="text-[var(--rc-text-muted)] hover:text-[var(--rc-text)] underline cursor-pointer"
+              >
+                Change email / back
+              </button>
+              <button
+                type="button"
+                disabled={sendingOtp || resendCooldown > 0}
+                onClick={() => void handleRequestEmailOtp()}
+                className="text-[var(--rc-gold)] hover:underline font-semibold disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {otpStep === 'done' && emailChangeResult && (
+          <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs">
+            <div className="flex items-center gap-2 text-emerald-300 font-semibold">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Owner email updated to {emailChangeResult.maskedEmail}</span>
+            </div>
+            <p className="text-[var(--rc-text-muted)]">
+              A security notice has been sent to your previous email address.
+            </p>
+            {!emailChangeResult.revokedOtherSessions && sessions.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setConfirmRevokeAll('others')}
+                className="rc-btn-ghost px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Sign Out Other Devices
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      </div>
 
       {/* Active Sessions */}
       <div className="lg:col-span-7 rc-card p-6 space-y-4">

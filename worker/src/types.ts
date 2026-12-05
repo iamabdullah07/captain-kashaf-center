@@ -47,6 +47,7 @@ export interface AdminUserRow {
   password_hash: string;
   salt: string;
   created_at: number;
+  email_last_changed_at?: number | null;
 }
 
 export interface AdminSessionRow {

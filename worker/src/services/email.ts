@@ -112,3 +112,42 @@ export function buildStorageAlertEmail(params: {
     `,
   };
 }
+
+export function buildEmailChangeOtpEmail(params: {
+  otp: string;
+  newEmailMasked: string;
+  appName?: string;
+}): { subject: string; html: string; text: string } {
+  const appName = params.appName ?? 'Captain Kashaf Center';
+  return {
+    subject: `${appName} — Owner Email Change Verification Code`,
+    text: `Your 6-digit verification code to change the ${appName} owner email to ${params.newEmailMasked} is: ${params.otp}\n\nThis code expires in 10 minutes and can only be used once.\nIf you did not request this change, secure your admin account immediately.`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #0A1832;">
+        <h2 style="margin: 0 0 12px; color: #0A1832;">${appName} — Email Change OTP</h2>
+        <p style="margin: 0 0 16px; color: #334155;">Enter this 6-digit code to confirm changing your owner email to <strong>${params.newEmailMasked}</strong>. It expires in <strong>10 minutes</strong>.</p>
+        <div style="background:#0A1832;color:#D9A441;padding:16px 24px;border-radius:10px;font-size:28px;font-weight:bold;letter-spacing:8px;text-align:center;margin:20px 0;">${params.otp}</div>
+        <p style="font-size: 12px; color: #64748B;">Never share this code with anyone. If you did not request this, change your admin password immediately.</p>
+      </div>
+    `,
+  };
+}
+
+export function buildEmailChangedNoticeEmail(params: {
+  oldEmailMasked: string;
+  newEmailMasked: string;
+  appName?: string;
+}): { subject: string; html: string; text: string } {
+  const appName = params.appName ?? 'Captain Kashaf Center';
+  return {
+    subject: `${appName} — Owner Email Address Changed`,
+    text: `Security notice: The owner email for ${appName} was changed from ${params.oldEmailMasked} to ${params.newEmailMasked}.\n\nIf you did not authorize this change, please contact support and revoke all active sessions immediately.`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #0A1832;">
+        <h2 style="margin: 0 0 12px; color: #0A1832;">${appName} — Owner Email Updated</h2>
+        <p style="margin: 0 0 12px; color: #334155;">This is a security notice confirming that your admin owner email was changed from <strong>${params.oldEmailMasked}</strong> to <strong>${params.newEmailMasked}</strong>.</p>
+        <p style="font-size: 12px; color: #64748B;">If you did not make this change, revoke all active admin sessions immediately.</p>
+      </div>
+    `,
+  };
+}
