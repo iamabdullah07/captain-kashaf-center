@@ -95,6 +95,8 @@ const ANCHOR_OPTIONS: Array<{ id: QrPlacementAnchor; label: string }> = [
   { id: 'top-right', label: 'Top-R' },
   { id: 'bottom-left', label: 'Bot-L' },
   { id: 'bottom-right', label: 'Bot-R' },
+  { id: 'top-center', label: 'Top-C' },
+  { id: 'bottom-center', label: 'Bot-C' },
 ];
 
 export function PdfQrPlacementPanel({
@@ -350,8 +352,16 @@ export function PdfQrPlacementPanel({
     const w = activeOnCurrentPage.w;
     const h = activeOnCurrentPage.h;
 
-    const targetX = anchor === 'top-left' || anchor === 'bottom-left' ? mx : 1 - w - mx;
-    const targetY = anchor === 'top-left' || anchor === 'top-right' ? my : 1 - h - my;
+    const targetX =
+      anchor === 'top-center' || anchor === 'bottom-center'
+        ? (1 - w) / 2
+        : anchor === 'top-left' || anchor === 'bottom-left'
+        ? mx
+        : 1 - w - mx;
+    const targetY =
+      anchor === 'top-left' || anchor === 'top-right' || anchor === 'top-center'
+        ? my
+        : 1 - h - my;
 
     const clamped = clampSquarePlacement(
       { x: targetX, y: targetY, w, h },

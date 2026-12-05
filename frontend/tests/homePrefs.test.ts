@@ -3,6 +3,7 @@ import {
   clearQrPlacementPrefs,
   DEFAULT_QR_GENERATOR_PREFS,
   DEFAULT_QR_PLACEMENT_PREFS,
+  inferPlacementAnchor,
   loadHomeSection,
   loadQrGeneratorPrefs,
   loadQrPlacementPrefs,
@@ -161,5 +162,15 @@ describe('Home Section & Section 1 QR Preferences Persistence', () => {
     expect(localStorage.getItem(QR_PLACEMENT_PREFS_KEY)).toBeNull();
     expect(resetQrPlacementPrefs()).toEqual(DEFAULT_QR_PLACEMENT_PREFS);
     expect(loadQrPlacementPrefs()).toEqual(DEFAULT_QR_PLACEMENT_PREFS);
+  });
+
+  it('infers top-center and bottom-center anchors accurately for centered QR placements', () => {
+    const w = 0.12;
+    const h = 0.085;
+    const centeredX = (1 - w) / 2;
+    expect(inferPlacementAnchor({ x: centeredX, y: 0.03, w, h })).toBe('top-center');
+    expect(inferPlacementAnchor({ x: centeredX, y: 1 - h - 0.03, w, h })).toBe('bottom-center');
+    expect(inferPlacementAnchor({ x: 0.03, y: 0.03, w, h })).toBe('top-left');
+    expect(inferPlacementAnchor({ x: 1 - w - 0.03, y: 1 - h - 0.03, w, h })).toBe('bottom-right');
   });
 });

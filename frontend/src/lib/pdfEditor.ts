@@ -278,7 +278,13 @@ export function clampSquarePlacement(
   return { x, y, w, h };
 }
 
-export type QrPlacementAnchor = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+export type QrPlacementAnchor =
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'top-center'
+  | 'bottom-center';
 
 export function createDefaultPage1Placement(
   pageGeom: PdfPageGeometry,
@@ -370,6 +376,13 @@ export function createPlacementFromPrefs(
     const bottomGap = Math.max(0, 1 - (prefs.yFrac + srcH));
     targetX = 1 - rightGap - targetW;
     targetY = 1 - bottomGap - targetH;
+  } else if (prefs.anchor === 'top-center') {
+    targetX = (1 - targetW) / 2;
+    targetY = prefs.yFrac;
+  } else if (prefs.anchor === 'bottom-center') {
+    const bottomGap = Math.max(0, 1 - (prefs.yFrac + srcH));
+    targetX = (1 - targetW) / 2;
+    targetY = 1 - bottomGap - targetH;
   }
 
   const clamped = clampSquarePlacement(
@@ -397,8 +410,19 @@ export function copyPlacementToPage(
 ): PdfPlacement {
   const cx = source.x + source.w / 2;
   const cy = source.y + source.h / 2;
+  const isHorizontalCenter = Math.abs(cx - 0.5) <= 0.04;
   const anchor: QrPlacementAnchor =
-    cy < 0.5 ? (cx < 0.5 ? 'top-left' : 'top-right') : cx < 0.5 ? 'bottom-left' : 'bottom-right';
+    cy < 0.5
+      ? isHorizontalCenter
+        ? 'top-center'
+        : cx < 0.5
+        ? 'top-left'
+        : 'top-right'
+      : isHorizontalCenter
+      ? 'bottom-center'
+      : cx < 0.5
+      ? 'bottom-left'
+      : 'bottom-right';
 
   return createPlacementFromPrefs(
     targetPage,

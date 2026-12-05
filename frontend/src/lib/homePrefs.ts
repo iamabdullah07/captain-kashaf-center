@@ -141,7 +141,13 @@ export function saveQrGeneratorPrefs(prefs: QrGeneratorPrefs): void {
 // Never stores PDF content or file names; only page-relative numbers & flags.
 // ---------------------------------------------------------------------------
 
-export type QrPlacementAnchor = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+export type QrPlacementAnchor =
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'top-center'
+  | 'bottom-center';
 
 export interface QrPlacementPrefs {
   /** Last QR x position as a fraction of visible page width from top-left [0..1] */
@@ -169,6 +175,8 @@ const VALID_ANCHORS = new Set<QrPlacementAnchor>([
   'top-right',
   'bottom-left',
   'bottom-right',
+  'top-center',
+  'bottom-center',
 ]);
 
 /** Top-right default placement (2.5 cm square on A4 portrait) */
@@ -204,9 +212,12 @@ export function inferPlacementAnchor(coords: {
 }): QrPlacementAnchor {
   const cx = coords.x + coords.w / 2;
   const cy = coords.y + coords.h / 2;
+  const isHorizontalCenter = Math.abs(cx - 0.5) <= 0.04;
   if (cy < 0.5) {
+    if (isHorizontalCenter) return 'top-center';
     return cx < 0.5 ? 'top-left' : 'top-right';
   }
+  if (isHorizontalCenter) return 'bottom-center';
   return cx < 0.5 ? 'bottom-left' : 'bottom-right';
 }
 
