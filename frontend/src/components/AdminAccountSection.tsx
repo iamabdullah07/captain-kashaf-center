@@ -29,6 +29,16 @@ interface AdminAccountSectionProps {
 }
 
 /** Owner Account & Sessions tab: password change and active session management. */
+function maskEmailDisplay(email: string): string {
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return '*****';
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  const prefix = local.slice(0, local.length > 2 ? 2 : 1);
+  return `${prefix}*****@${domain}`;
+}
+
 export function AdminAccountSection({
   ownerEmail,
   refreshNonce,
@@ -367,7 +377,7 @@ export function AdminAccountSection({
               Change Owner Email
             </h3>
             <p className="text-xs text-[var(--rc-text-muted)] font-mono">
-              Current: {emailStatus?.maskedEmail ?? ownerEmail}
+              Current: {emailStatus?.maskedEmail ?? maskEmailDisplay(ownerEmail)}
             </p>
           </div>
         </div>
@@ -397,11 +407,12 @@ export function AdminAccountSection({
                 id="acc-new-email"
                 type="email"
                 required
+                autoComplete="off"
                 disabled={emailStatus ? !emailStatus.canChange : false}
                 placeholder="new-owner@example.com"
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
-                className="rc-input disabled:opacity-50"
+                className="ck-input rc-input w-full px-3.5 py-2.5 text-sm disabled:opacity-50"
               />
             </div>
 
@@ -413,7 +424,7 @@ export function AdminAccountSection({
                 id="acc-email-pw"
                 required
                 disabled={emailStatus ? !emailStatus.canChange : false}
-                autoComplete="current-password"
+                autoComplete="off"
                 value={emailPassword}
                 onChange={(e) => setEmailPassword(e.target.value)}
                 className="rc-input disabled:opacity-50"
@@ -456,7 +467,7 @@ export function AdminAccountSection({
                   value={digit}
                   onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
                   onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                  className="rc-input text-center font-mono text-lg font-bold py-2.5 px-1 border-[var(--rc-gold-border)] focus:border-[var(--rc-gold)]"
+                  className="ck-input rc-input w-full text-center font-mono text-lg font-bold py-2.5 px-1 border-[var(--rc-gold-border)] focus:border-[var(--rc-gold)]"
                 />
               ))}
             </div>
