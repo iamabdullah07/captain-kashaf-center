@@ -49,14 +49,16 @@ export function createApp() {
     const allowed = parseAllowedOrigins(c.env, c.req.url);
     const corsMiddleware = cors({
       origin: (origin) => (origin && allowed.includes(origin) ? origin : ''),
-      allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowHeaders: [
         'Content-Type',
+        'Content-Length',
         'X-Requested-With',
         'X-File-Name',
         'X-File-Category',
         'X-Turnstile-Token',
         'X-Delete-Token',
+        'X-Upload-Token',
         'X-Reserved-Id',
         'X-Reserve-Token',
         'X-Reserve-Next',

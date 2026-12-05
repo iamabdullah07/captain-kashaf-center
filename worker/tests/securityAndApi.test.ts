@@ -1762,4 +1762,57 @@ describe('Public API & Security Verification (Part D7)', () => {
       .first();
     expect(gone).toBeNull();
   });
+
+  it('allows PUT and DELETE CORS preflight and custom headers on /api/upload/:id, and includes CORS on 4xx errors', async () => {
+    const app = createApp();
+    const env = createTestEnv();
+
+    for (const reqMethod of ['PUT', 'DELETE'] as const) {
+      const preflight = await app.request(
+        'https://worker.local/api/upload/TESTID',
+        {
+          method: 'OPTIONS',
+          headers: {
+            Origin: ORIGIN,
+            'Access-Control-Request-Method': reqMethod,
+            'Access-Control-Request-Headers':
+              'Content-Type, X-File-Name, X-File-Category, X-Upload-Token, X-Delete-Token',
+          },
+        },
+        env
+      );
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN);
+      const allowMethods = preflight.headers.get('Access-Control-Allow-Methods') ?? '';
+      expect(allowMethods).toContain('PUT');
+      expect(allowMethods).toContain('DELETE');
+      const allowHeaders = (preflight.headers.get('Access-Control-Allow-Headers') ?? '').toLowerCase();
+      expect(allowHeaders).toContain('x-upload-token');
+      expect(allowHeaders).toContain('x-delete-token');
+      expect(allowHeaders).toContain('x-file-name');
+      expect(allowHeaders).toContain('x-file-category');
+      expect(allowHeaders).toContain('content-length');
+      expect(preflight.headers.get('Access-Control-Max-Age')).toBe('86400');
+    }
+
+    // 4xx error on PUT /api/upload/:id must also carry CORS headers
+    const errRes = await app.request(
+      'https://worker.local/api/upload/TESTID',
+      {
+        method: 'PUT',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(PDF_BYTES.byteLength),
+          'X-File-Name': 'test.pdf',
+          'X-File-Category': 'document',
+          'X-Upload-Token': 'bad-token',
+        },
+        body: PDF_BYTES,
+      },
+      env
+    );
+    expect(errRes.status).toBe(403);
+    expect(errRes.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN);
+  });
 });
