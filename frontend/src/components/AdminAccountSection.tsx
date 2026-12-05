@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
   KeyRound,
   Laptop,
   LogOut,
   Mail,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
@@ -16,6 +20,7 @@ import {
   MIN_ADMIN_PASSWORD_LENGTH,
   type AdminSessionSummary,
   type EmailChangeStatusResponse,
+  type SecurityCodeStatusResponse,
 } from '../lib/api';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PasswordInput } from './PasswordInput';
@@ -49,6 +54,7 @@ export function AdminAccountSection({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [pwSecurityCode, setPwSecurityCode] = useState('');
   const [revokeOthers, setRevokeOthers] = useState(true);
   const [changingPassword, setChangingPassword] = useState(false);
 
@@ -57,29 +63,31 @@ export function AdminAccountSection({
   const [confirmRevokeAll, setConfirmRevokeAll] = useState<'everywhere' | 'others' | null>(null);
   const [revoking, setRevoking] = useState(false);
 
+  // Security Code state
+  const [secStatus, setSecStatus] = useState<SecurityCodeStatusResponse | null>(null);
+  const [secPassword, setSecPassword] = useState('');
+  const [secOldCode, setSecOldCode] = useState('');
+  const [generatingCode, setGeneratingCode] = useState(false);
+  const [generatedCodeModal, setGeneratedCodeModal] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [savedCodeConfirmed, setSavedCodeConfirmed] = useState(false);
+
   // Change Owner Email state
   const [emailStatus, setEmailStatus] = useState<EmailChangeStatusResponse | null>(null);
   const [newEmail, setNewEmail] = useState('');
   const [emailPassword, setEmailPassword] = useState('');
-  const [otpStep, setOtpStep] = useState<'request' | 'verify' | 'done'>('request');
-  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const [sendingOtp, setSendingOtp] = useState(false);
-  const [verifyingOtp, setVerifyingOtp] = useState(false);
-  const [revokeOthersOnEmail, setRevokeOthersOnEmail] = useState(false);
-  const [emailChangeResult, setEmailChangeResult] = useState<{
-    maskedEmail: string;
-    revokedOtherSessions: boolean;
-  } | null>(null);
-  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const [emailSecurityCode, setEmailSecurityCode] = useState('');
+  const [changingEmail, setChangingEmail] = useState(false);
+  const [emailChangeDone, setEmailChangeDone] = useState<string | null>(null);
 
-  const loadEmailStatus = useCallback(async () => {
+  const loadAccountSecurityStatus = useCallback(async () => {
     try {
-      const res = await adminApi.emailChangeStatus();
-      setEmailStatus(res);
-      if (res.resendCooldownRemaining > 0) {
-        setResendCooldown(res.resendCooldownRemaining);
-      }
+      const [emailRes, secRes] = await Promise.all([
+        adminApi.emailChangeStatus(),
+        adminApi.securityCodeStatus(),
+      ]);
+      setEmailStatus(emailRes);
+      setSecStatus(secRes);
     } catch (err) {
       if (isAdminUnauthorizedError(err)) {
         onSessionExpired();
@@ -105,101 +113,98 @@ export function AdminAccountSection({
 
   useEffect(() => {
     void loadSessions();
-    void loadEmailStatus();
-  }, [loadSessions, loadEmailStatus, refreshNonce]);
+    void loadAccountSecurityStatus();
+  }, [loadSessions, loadAccountSecurityStatus, refreshNonce]);
 
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const timer = window.setInterval(() => {
-      setResendCooldown((prev) => (prev > 1 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [resendCooldown]);
-
-  const handleRequestEmailOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    onError(null);
-    onNotice(null);
-    setSendingOtp(true);
-    try {
-      const res = await adminApi.requestEmailChangeOtp(newEmail.trim(), emailPassword);
-      setOtpStep('verify');
-      setOtpDigits(['', '', '', '', '', '']);
-      setResendCooldown(res.resendCooldownSeconds || 60);
-      onNotice(
-        res.emailSent
-          ? `6-digit verification code sent to ${res.maskedCurrentEmail}.`
-          : `OTP generated for ${res.maskedCurrentEmail} (email provider not configured).`
-      );
-      window.setTimeout(() => otpRefs.current[0]?.focus(), 50);
-    } catch (err) {
-      if (isAdminUnauthorizedError(err)) {
-        onSessionExpired();
-        return;
-      }
-      onError(err instanceof Error ? err.message : 'Failed to send verification code.');
-      await loadEmailStatus();
-    } finally {
-      setSendingOtp(false);
-    }
-  };
-
-  const handleOtpDigitChange = (index: number, raw: string) => {
-    const digitsOnly = raw.replace(/\D/g, '');
-    if (digitsOnly.length > 1) {
-      const next = [...otpDigits];
-      for (let i = 0; i < 6 && index + i < 6; i++) {
-        next[index + i] = digitsOnly[i] ?? '';
-      }
-      setOtpDigits(next);
-      const focusIdx = Math.min(5, index + digitsOnly.length);
-      otpRefs.current[focusIdx]?.focus();
-      return;
-    }
-    const next = [...otpDigits];
-    next[index] = digitsOnly;
-    setOtpDigits(next);
-    if (digitsOnly && index < 5) {
-      otpRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
-      otpRefs.current[index - 1]?.focus();
-    }
-  };
-
-  const handleVerifyEmailOtp = async (e: React.FormEvent) => {
+  const handleGenerateSecurityCode = async (e: React.FormEvent) => {
     e.preventDefault();
     onError(null);
     onNotice(null);
-    const code = otpDigits.join('');
-    if (!/^\d{6}$/.test(code)) {
-      onError('Please enter all 6 digits of the verification code.');
-      return;
-    }
-    setVerifyingOtp(true);
+    setGeneratingCode(true);
     try {
-      const res = await adminApi.verifyEmailChangeOtp(code, revokeOthersOnEmail);
-      setEmailChangeResult({
-        maskedEmail: res.maskedEmail,
-        revokedOtherSessions: res.revokedOtherSessions,
-      });
-      setOtpStep('done');
-      setNewEmail('');
-      setEmailPassword('');
-      setOtpDigits(['', '', '', '', '', '']);
-      onNotice(res.message);
-      await Promise.all([loadEmailStatus(), loadSessions()]);
+      const res = await adminApi.generateSecurityCode(
+        secPassword,
+        secStatus?.hasSecurityCode ? secOldCode : undefined
+      );
+      setSecPassword('');
+      setSecOldCode('');
+      setCopiedCode(false);
+      setSavedCodeConfirmed(false);
+      setGeneratedCodeModal(res.securityCode);
+      await loadAccountSecurityStatus();
     } catch (err) {
       if (isAdminUnauthorizedError(err)) {
         onSessionExpired();
         return;
       }
-      onError(err instanceof Error ? err.message : 'Failed to verify OTP.');
+      onError(err instanceof Error ? err.message : 'Failed to generate security code.');
     } finally {
-      setVerifyingOtp(false);
+      setGeneratingCode(false);
+    }
+  };
+
+  const handleCopySecurityCode = async () => {
+    if (!generatedCodeModal) return;
+    try {
+      await navigator.clipboard.writeText(generatedCodeModal);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      onError('Could not copy to clipboard — please use Download .txt or copy manually.');
+    }
+  };
+
+  const handleDownloadSecurityCode = () => {
+    if (!generatedCodeModal) return;
+    const content = [
+      'Captain Kashaf Center — Owner Security Code',
+      '===========================================',
+      `Security Code: ${generatedCodeModal}`,
+      `Generated At:  ${new Date().toISOString()}`,
+      '',
+      'Keep this code in a safe offline place. It is required to:',
+      '- Change Owner Email or Password',
+      '- Reset Owner Password if forgotten',
+      '- Regenerate a new Security Code',
+    ].join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'captain-kashaf-security-code.txt';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleChangeOwnerEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    onError(null);
+    onNotice(null);
+    setEmailChangeDone(null);
+    setChangingEmail(true);
+    try {
+      const res = await adminApi.changeOwnerEmail(
+        newEmail.trim(),
+        emailPassword,
+        emailSecurityCode
+      );
+      setNewEmail('');
+      setEmailPassword('');
+      setEmailSecurityCode('');
+      setEmailChangeDone(res.maskedEmail);
+      onNotice(res.message);
+      await Promise.all([loadAccountSecurityStatus(), loadSessions()]);
+    } catch (err) {
+      if (isAdminUnauthorizedError(err)) {
+        onSessionExpired();
+        return;
+      }
+      onError(err instanceof Error ? err.message : 'Failed to change owner email.');
+      await loadAccountSecurityStatus();
+    } finally {
+      setChangingEmail(false);
     }
   };
 
@@ -219,10 +224,16 @@ export function AdminAccountSection({
 
     setChangingPassword(true);
     try {
-      const res = await adminApi.changePassword(currentPassword, newPassword, revokeOthers);
+      const res = await adminApi.changePassword(
+        currentPassword,
+        newPassword,
+        pwSecurityCode,
+        revokeOthers
+      );
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setPwSecurityCode('');
       onNotice(res.message);
       await loadSessions();
     } catch (err) {
@@ -347,6 +358,21 @@ export function AdminAccountSection({
           />
         </div>
 
+        <div className="space-y-1.5">
+          <label htmlFor="acc-pw-sec-code" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
+            12-Character Security Code
+          </label>
+          <PasswordInput
+            id="acc-pw-sec-code"
+            required
+            autoComplete="off"
+            placeholder="XXXX-XXXX-XXXX"
+            value={pwSecurityCode}
+            onChange={(e) => setPwSecurityCode(e.target.value)}
+            className="rc-input font-mono uppercase tracking-wider"
+          />
+        </div>
+
         <label className="flex items-center gap-2 text-xs text-[var(--rc-text-muted)] cursor-pointer pt-1">
           <input
             type="checkbox"
@@ -397,142 +423,149 @@ export function AdminAccountSection({
           </div>
         )}
 
-        {otpStep === 'request' && (
-          <form onSubmit={handleRequestEmailOtp} className="space-y-3.5">
-            <div className="space-y-1.5">
-              <label htmlFor="acc-new-email" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
-                New Owner Email
-              </label>
-              <input
-                id="acc-new-email"
-                type="email"
-                required
-                autoComplete="off"
-                disabled={emailStatus ? !emailStatus.canChange : false}
-                placeholder="new-owner@example.com"
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                className="ck-input rc-input w-full px-3.5 py-2.5 text-sm disabled:opacity-50"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="acc-email-pw" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
-                Current Password
-              </label>
-              <PasswordInput
-                id="acc-email-pw"
-                required
-                disabled={emailStatus ? !emailStatus.canChange : false}
-                autoComplete="off"
-                value={emailPassword}
-                onChange={(e) => setEmailPassword(e.target.value)}
-                className="rc-input disabled:opacity-50"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={sendingOtp || (emailStatus ? !emailStatus.canChange : false) || resendCooldown > 0}
-              className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              {sendingOtp
-                ? 'Sending 6-Digit OTP...'
-                : resendCooldown > 0
-                ? `Wait ${resendCooldown}s to Send OTP`
-                : 'Send OTP to Current Email'}
-            </button>
-          </form>
-        )}
-
-        {otpStep === 'verify' && (
-          <form onSubmit={handleVerifyEmailOtp} className="space-y-4">
-            <p className="text-xs text-[var(--rc-text-muted)]">
-              Enter the 6-digit code sent to{' '}
-              <span className="font-mono text-[var(--rc-text)]">{emailStatus?.maskedEmail}</span>.
-              Code expires in 10 minutes.
-            </p>
-
-            <div className="grid grid-cols-6 gap-2" aria-label="6-digit OTP input">
-              {otpDigits.map((digit, idx) => (
-                <input
-                  key={idx}
-                  ref={(el) => {
-                    otpRefs.current[idx] = el;
-                  }}
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  aria-label={`OTP digit ${idx + 1}`}
-                  value={digit}
-                  onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
-                  onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                  className="ck-input rc-input w-full text-center font-mono text-lg font-bold py-2.5 px-1 border-[var(--rc-gold-border)] focus:border-[var(--rc-gold)]"
-                />
-              ))}
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-[var(--rc-text-muted)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={revokeOthersOnEmail}
-                onChange={(e) => setRevokeOthersOnEmail(e.target.checked)}
-                className="w-4 h-4 rounded accent-[#D9A441] cursor-pointer"
-              />
-              <span>Sign out all other devices after updating email</span>
-            </label>
-
-            <button
-              type="submit"
-              disabled={verifyingOtp || otpDigits.join('').length !== 6}
-              className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              {verifyingOtp ? 'Verifying OTP...' : 'Verify & Update Email'}
-            </button>
-
-            <div className="flex items-center justify-between text-xs pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setOtpStep('request');
-                  setOtpDigits(['', '', '', '', '', '']);
-                }}
-                className="text-[var(--rc-text-muted)] hover:text-[var(--rc-text)] underline cursor-pointer"
-              >
-                Change email / back
-              </button>
-              <button
-                type="button"
-                disabled={sendingOtp || resendCooldown > 0}
-                onClick={() => void handleRequestEmailOtp()}
-                className="text-[var(--rc-gold)] hover:underline font-semibold disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {otpStep === 'done' && emailChangeResult && (
-          <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs">
-            <div className="flex items-center gap-2 text-emerald-300 font-semibold">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Owner email updated to {emailChangeResult.maskedEmail}</span>
-            </div>
-            <p className="text-[var(--rc-text-muted)]">
-              A security notice has been sent to your previous email address.
-            </p>
-            {!emailChangeResult.revokedOtherSessions && sessions.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setConfirmRevokeAll('others')}
-                className="rc-btn-ghost px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-              >
-                Sign Out Other Devices
-              </button>
-            )}
+        {emailStatus && !emailStatus.hasSecurityCode && (
+          <div className="rounded-xl border border-[var(--rc-gold-border)] bg-[var(--rc-gold-soft)] p-3 text-xs text-[var(--rc-text-muted)]">
+            Generate your 12-character Security Code below before changing the owner email.
           </div>
         )}
+
+        {emailChangeDone && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs flex items-center gap-2 text-emerald-300 font-semibold">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>Owner email updated to {emailChangeDone}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleChangeOwnerEmail} className="space-y-3.5">
+          <div className="space-y-1.5">
+            <label htmlFor="acc-new-email" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
+              New Owner Email
+            </label>
+            <input
+              id="acc-new-email"
+              type="email"
+              required
+              autoComplete="off"
+              disabled={emailStatus ? !emailStatus.canChange || !emailStatus.hasSecurityCode : false}
+              placeholder="new-owner@example.com"
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+              className="ck-input rc-input w-full px-3.5 py-2.5 text-sm disabled:opacity-50"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="acc-email-pw" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
+              Current Password
+            </label>
+            <PasswordInput
+              id="acc-email-pw"
+              required
+              disabled={emailStatus ? !emailStatus.canChange || !emailStatus.hasSecurityCode : false}
+              autoComplete="off"
+              value={emailPassword}
+              onChange={(e) => setEmailPassword(e.target.value)}
+              className="rc-input disabled:opacity-50"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="acc-email-sec-code" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
+              12-Character Security Code
+            </label>
+            <PasswordInput
+              id="acc-email-sec-code"
+              required
+              disabled={emailStatus ? !emailStatus.canChange || !emailStatus.hasSecurityCode : false}
+              autoComplete="off"
+              placeholder="XXXX-XXXX-XXXX"
+              value={emailSecurityCode}
+              onChange={(e) => setEmailSecurityCode(e.target.value)}
+              className="rc-input font-mono uppercase tracking-wider disabled:opacity-50"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={
+              changingEmail ||
+              (emailStatus ? !emailStatus.canChange || !emailStatus.hasSecurityCode : false)
+            }
+            className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {changingEmail ? 'Changing Email...' : 'Change Email'}
+          </button>
+        </form>
+      </div>
+
+      {/* Security Code */}
+      <div className="rc-card p-6 space-y-4">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[var(--rc-gold-soft)] border border-[var(--rc-gold-border)] text-[var(--rc-gold)] flex items-center justify-center shrink-0">
+            <ShieldAlert className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="font-editorial text-xl font-medium text-[var(--rc-text)]">
+              Security Code
+            </h3>
+            <p className="text-xs text-[var(--rc-text-muted)]">
+              {secStatus?.hasSecurityCode
+                ? `Active · Generated ${secStatus.createdAt ? new Date(secStatus.createdAt).toLocaleDateString() : ''}`
+                : 'Not generated yet — required for email, password & recovery'}
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleGenerateSecurityCode} className="space-y-3.5">
+          <div className="space-y-1.5">
+            <label htmlFor="acc-sec-pw" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
+              Current Password
+            </label>
+            <PasswordInput
+              id="acc-sec-pw"
+              required
+              autoComplete="off"
+              value={secPassword}
+              onChange={(e) => setSecPassword(e.target.value)}
+              className="rc-input"
+            />
+          </div>
+
+          {secStatus?.hasSecurityCode && (
+            <div className="space-y-1.5">
+              <label htmlFor="acc-sec-old" className="block text-xs font-semibold text-[var(--rc-text-muted)]">
+                Current Security Code (required to regenerate)
+              </label>
+              <PasswordInput
+                id="acc-sec-old"
+                required
+                autoComplete="off"
+                placeholder="XXXX-XXXX-XXXX"
+                value={secOldCode}
+                onChange={(e) => setSecOldCode(e.target.value)}
+                className="rc-input font-mono uppercase tracking-wider"
+              />
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={generatingCode}
+            className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer disabled:opacity-45"
+          >
+            {generatingCode
+              ? 'Generating...'
+              : secStatus?.hasSecurityCode
+              ? 'Regenerate Security Code'
+              : 'Generate Security Code'}
+          </button>
+
+          {secStatus?.hasSecurityCode && (
+            <p className="text-[11px] text-[var(--rc-text-muted)] leading-relaxed">
+              Lost your Security Code? Recovery requires direct Cloudflare Wrangler CLI access to reset the stored hash in D1.
+            </p>
+          )}
+        </form>
       </div>
       </div>
 
@@ -651,6 +684,80 @@ export function AdminAccountSection({
         onConfirm={() => void handleConfirmRevokeAll()}
         onCancel={() => setConfirmRevokeAll(null)}
       />
+
+      {/* One-time VIP Security Code Modal */}
+      {generatedCodeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vip-sec-code-title"
+        >
+          <div className="rc-card max-w-md w-full p-6 border border-[var(--rc-gold-border)] shadow-2xl space-y-5 bg-[#0A1832]">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[var(--rc-gold-soft)] border border-[var(--rc-gold-border)] text-[var(--rc-gold)] flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <span className="rc-label-caps text-[10px] text-[var(--rc-gold)] block">
+                  Shown Once Only
+                </span>
+                <h3 id="vip-sec-code-title" className="font-editorial text-xl font-semibold text-white">
+                  Save Your Security Code
+                </h3>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              This 12-character Security Code is shown <strong className="text-white">only once</strong> and can never be viewed again. Store it offline safely.
+            </p>
+
+            <div className="rounded-xl border border-[var(--rc-gold-border)] bg-[#060F20] p-4 text-center">
+              <div className="font-mono text-2xl font-bold tracking-[0.2em] text-[#FFD682] select-all break-all">
+                {generatedCodeModal}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => void handleCopySecurityCode()}
+                className="rc-btn-ghost py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedCode ? 'Copied' : 'Copy Code'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadSecurityCode}
+                className="rc-btn-ghost py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download .txt
+              </button>
+            </div>
+
+            <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={savedCodeConfirmed}
+                onChange={(e) => setSavedCodeConfirmed(e.target.checked)}
+                className="w-4 h-4 rounded accent-[#D9A441] cursor-pointer"
+              />
+              <span>I saved this code</span>
+            </label>
+
+            <button
+              type="button"
+              disabled={!savedCodeConfirmed}
+              onClick={() => setGeneratedCodeModal(null)}
+              className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Done & Close
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

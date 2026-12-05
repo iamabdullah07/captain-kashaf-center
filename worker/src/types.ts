@@ -48,6 +48,9 @@ export interface AdminUserRow {
   salt: string;
   created_at: number;
   email_last_changed_at?: number | null;
+  security_code_hash?: string | null;
+  security_code_salt?: string | null;
+  security_code_created_at?: number | null;
 }
 
 export interface AdminSessionRow {

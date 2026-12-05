@@ -14,6 +14,9 @@ export function AdminAuthPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [forgotSecurityCode, setForgotSecurityCode] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileReset, setTurnstileReset] = useState(0);
 
@@ -121,14 +124,30 @@ export function AdminAuthPage() {
       setError('Please complete the Turnstile verification check.');
       return;
     }
+    if (forgotNewPassword.length < MIN_ADMIN_PASSWORD_LENGTH) {
+      setError(`New password must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters.`);
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setError('New passwords do not match.');
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const res = await adminApi.forgot(email, turnstileToken);
+      const res = await adminApi.forgotByCode(
+        email.trim(),
+        forgotSecurityCode,
+        forgotNewPassword,
+        turnstileToken
+      );
       setInfo(res.message);
+      setForgotSecurityCode('');
+      setForgotNewPassword('');
+      setForgotConfirmPassword('');
       setTurnstileReset((n) => n + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to request reset link.');
+      setError(err instanceof Error ? err.message : 'Failed to reset password.');
       setTurnstileReset((n) => n + 1);
     } finally {
       setSubmitting(false);
@@ -271,7 +290,49 @@ export function AdminAuthPage() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="owner@example.com"
-                  className="rc-input w-full px-3.5 py-2.5 text-sm"
+                  className="ck-input rc-input w-full px-3.5 py-2.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
+                  12-Character Security Code
+                </label>
+                <PasswordInput
+                  required
+                  autoComplete="off"
+                  placeholder="XXXX-XXXX-XXXX"
+                  value={forgotSecurityCode}
+                  onChange={(e) => setForgotSecurityCode(e.target.value)}
+                  className="rc-input font-mono uppercase tracking-wider"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
+                  New Password (min {MIN_ADMIN_PASSWORD_LENGTH} characters)
+                </label>
+                <PasswordInput
+                  required
+                  minLength={MIN_ADMIN_PASSWORD_LENGTH}
+                  autoComplete="new-password"
+                  value={forgotNewPassword}
+                  onChange={(e) => setForgotNewPassword(e.target.value)}
+                  className="rc-input"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[var(--rc-text-muted)] mb-1.5">
+                  Confirm New Password
+                </label>
+                <PasswordInput
+                  required
+                  minLength={MIN_ADMIN_PASSWORD_LENGTH}
+                  autoComplete="new-password"
+                  value={forgotConfirmPassword}
+                  onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                  className="rc-input"
                 />
               </div>
 
@@ -283,8 +344,12 @@ export function AdminAuthPage() {
                 className="rc-btn-gold w-full py-3 px-4 rounded-xl text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 <KeyRound className="w-4 h-4" />
-                {submitting ? 'Sending...' : 'Send One-Time Reset Link'}
+                {submitting ? 'Resetting Password...' : 'Reset Password with Security Code'}
               </button>
+
+              <p className="text-[11px] text-[var(--rc-text-muted)] text-center leading-relaxed">
+                No Security Code generated yet? Recovery requires direct Cloudflare Wrangler CLI access to D1.
+              </p>
 
               <div className="text-center pt-1">
                 <button

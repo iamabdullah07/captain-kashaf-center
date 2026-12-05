@@ -380,24 +380,25 @@ export interface EmailChangeStatusResponse {
   emailLastChangedAt: number | null;
   nextAllowedAt: number | null;
   canChange: boolean;
-  resendCooldownRemaining: number;
+  hasSecurityCode: boolean;
 }
 
-export interface RequestEmailChangeOtpResponse {
+export interface SecurityCodeStatusResponse {
+  hasSecurityCode: boolean;
+  createdAt: number | null;
+}
+
+export interface GenerateSecurityCodeResponse {
   ok: boolean;
-  maskedCurrentEmail: string;
-  maskedNewEmail: string;
-  expiresInSeconds: number;
-  resendCooldownSeconds: number;
-  emailSent: boolean;
+  securityCode: string;
+  createdAt: number;
 }
 
-export interface VerifyEmailChangeOtpResponse {
+export interface ChangeOwnerEmailResponse {
   ok: boolean;
   maskedEmail: string;
   emailLastChangedAt: number;
   nextAllowedAt: number;
-  revokedOtherSessions: boolean;
   message: string;
 }
 
@@ -552,6 +553,16 @@ export const adminApi = {
     adminFetch<{ ok: boolean; message: string }>('/forgot', {
       method: 'POST',
       body: JSON.stringify({ email, turnstileToken }),
+    }),
+  forgotByCode: (
+    email: string,
+    securityCode: string,
+    newPassword: string,
+    turnstileToken?: string
+  ) =>
+    adminFetch<{ ok: boolean; message: string }>('/forgot-by-code', {
+      method: 'POST',
+      body: JSON.stringify({ email, securityCode, newPassword, turnstileToken }),
     }),
   reset: (token: string, newPassword: string) =>
     adminFetch<{ ok: boolean; message: string }>('/reset', {
@@ -744,22 +755,24 @@ export const adminApi = {
   changePassword: (
     currentPassword: string,
     newPassword: string,
+    securityCode: string,
     revokeOtherSessions = true
   ) =>
     adminFetch<{ ok: boolean; message: string }>('/change-password', {
       method: 'POST',
-      body: JSON.stringify({ currentPassword, newPassword, revokeOtherSessions }),
+      body: JSON.stringify({ currentPassword, newPassword, securityCode, revokeOtherSessions }),
+    }),
+  securityCodeStatus: () => adminFetch<SecurityCodeStatusResponse>('/security-code/status'),
+  generateSecurityCode: (currentPassword: string, oldSecurityCode?: string) =>
+    adminFetch<GenerateSecurityCodeResponse>('/security-code/generate', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, oldSecurityCode }),
     }),
   emailChangeStatus: () => adminFetch<EmailChangeStatusResponse>('/email-change/status'),
-  requestEmailChangeOtp: (newEmail: string, currentPassword: string) =>
-    adminFetch<RequestEmailChangeOtpResponse>('/email-change/request-otp', {
+  changeOwnerEmail: (newEmail: string, currentPassword: string, securityCode: string) =>
+    adminFetch<ChangeOwnerEmailResponse>('/email-change/change', {
       method: 'POST',
-      body: JSON.stringify({ newEmail, currentPassword }),
-    }),
-  verifyEmailChangeOtp: (otp: string, revokeOtherSessions = false) =>
-    adminFetch<VerifyEmailChangeOtpResponse>('/email-change/verify-otp', {
-      method: 'POST',
-      body: JSON.stringify({ otp, revokeOtherSessions }),
+      body: JSON.stringify({ newEmail, currentPassword, securityCode }),
     }),
   sessions: () => adminFetch<{ sessions: AdminSessionSummary[] }>('/sessions'),
   revokeSession: (sessionId: string) =>

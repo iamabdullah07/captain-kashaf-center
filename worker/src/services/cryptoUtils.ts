@@ -3,6 +3,41 @@ export const DEFAULT_SHORT_ID_LENGTH = 11;
 export const SHORT_ID_ENTROPY_BITS =
   DEFAULT_SHORT_ID_LENGTH * Math.log2(SHORT_ID_ALPHABET.length);
 
+// 31-symbol unambiguous alphabet: A-Z and 2-9 excluding O, 0, I, 1, L
+export const SECURITY_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const SECURITY_CODE_LENGTH = 12;
+const SECURITY_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{12}$/;
+
+/** Generates a cryptographically random 12-char Security Code using unbiased rejection sampling. */
+export function generateSecurityCode(): string {
+  const maxUnbiased = Math.floor(256 / SECURITY_CODE_ALPHABET.length) * SECURITY_CODE_ALPHABET.length; // 248
+  const buf = new Uint8Array(SECURITY_CODE_LENGTH * 2);
+  let out = '';
+  while (out.length < SECURITY_CODE_LENGTH) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && out.length < SECURITY_CODE_LENGTH; i++) {
+      if (buf[i] < maxUnbiased) {
+        out += SECURITY_CODE_ALPHABET[buf[i] % SECURITY_CODE_ALPHABET.length];
+      }
+    }
+  }
+  return out;
+}
+
+export function formatSecurityCodeGrouped(code: string): string {
+  const clean = normalizeSecurityCodeInput(code);
+  return clean.replace(/(.{4})(?=.)/g, '$1-');
+}
+
+export function normalizeSecurityCodeInput(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\s-]+/g, '').trim().toUpperCase();
+}
+
+export function isValidSecurityCodeFormat(normalized: string): boolean {
+  return SECURITY_CODE_REGEX.test(normalized);
+}
+
 const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const PBKDF2_ITERATIONS = 100_000;
 

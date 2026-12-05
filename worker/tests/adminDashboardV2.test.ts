@@ -821,6 +821,24 @@ describe('Admin Dashboard V2 Worker API', () => {
     expect(secondLogin.status).toBe(200);
     const secondCookie = secondLogin.cookie;
 
+    // Generate Security Code first (required for password change)
+    const genCodeRes = await app.request(
+      'https://worker.local/api/admin/security-code/generate',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: ORIGIN,
+          'X-Requested-With': CSRF,
+          Cookie: secondCookie,
+        },
+        body: JSON.stringify({ currentPassword: 'InitialPass123!' }),
+      },
+      env
+    );
+    expect(genCodeRes.status).toBe(200);
+    const { securityCode } = (await genCodeRes.json()) as { securityCode: string };
+
     // Wrong current password rejected
     const wrongPwRes = await app.request(
       'https://worker.local/api/admin/change-password',
@@ -835,6 +853,7 @@ describe('Admin Dashboard V2 Worker API', () => {
         body: JSON.stringify({
           currentPassword: 'WrongPassword1!',
           newPassword: 'UpdatedPass456!',
+          securityCode,
         }),
       },
       env
@@ -855,6 +874,7 @@ describe('Admin Dashboard V2 Worker API', () => {
         body: JSON.stringify({
           currentPassword: 'InitialPass123!',
           newPassword: 'short7',
+          securityCode,
         }),
       },
       env
@@ -875,6 +895,7 @@ describe('Admin Dashboard V2 Worker API', () => {
         body: JSON.stringify({
           currentPassword: 'InitialPass123!',
           newPassword: 'UpdatedPass456!',
+          securityCode,
           revokeOtherSessions: true,
         }),
       },
@@ -962,166 +983,203 @@ describe('Admin Dashboard V2 Worker API', () => {
     expect(afterAllCheck.status).toBe(401);
   });
 
-  it('Task 4: changes owner email via 6-digit OTP with 5-attempt lockout, 60s cooldown, audit log, and 7-day limit', async () => {
+  it('Security Code: generates hashed 12-char code, changes email with 7-day limit, enforces 5-attempt lockout, and resets forgotten password', async () => {
     const OWNER_PASSWORD = 'OwnerPass123!';
     const app = createApp();
     const env = createTestEnv({ ADMIN_EMAIL: 'iamabdullah0777@gmail.com' });
     const cookie = await signupAndGetCookie(app, env, OWNER_PASSWORD);
+    const secondLogin = await loginAndGetCookie(app, env, OWNER_PASSWORD, 'Mozilla/5.0 OtherDevice');
+    expect(secondLogin.status).toBe(200);
 
-    // 1. Unauthenticated rejected
-    const unauth = await app.request('https://worker.local/api/admin/email-change/status', {}, env);
-    expect(unauth.status).toBe(401);
-
-    // 2. Status returns masked email and canChange=true
-    const statusRes = await app.request(
-      'https://worker.local/api/admin/email-change/status',
-      { headers: { Cookie: cookie } },
+    // 1. Forgot-by-code is unavailable before any Security Code is generated
+    const noCodeForgot = await app.request(
+      'https://worker.local/api/admin/forgot-by-code',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF },
+        body: JSON.stringify({
+          email: 'iamabdullah0777@gmail.com',
+          securityCode: 'AAAA-BBBB-CCCC',
+          newPassword: 'NewPassword123!',
+        }),
+      },
       env
     );
-    expect(statusRes.status).toBe(200);
-    const statusJson = (await statusRes.json()) as { maskedEmail: string; canChange: boolean };
-    expect(statusJson.maskedEmail).toBe('ia*****@gmail.com');
-    expect(statusJson.canChange).toBe(true);
+    expect(noCodeForgot.status).toBe(400);
 
-    // 3. Rejects same email & invalid email
-    const sameRes = await app.request(
-      'https://worker.local/api/admin/email-change/request-otp',
+    // 2. Generate first Security Code -> XXXX-XXXX-XXXX format, unambiguous 31-symbol alphabet, stored hashed only
+    const genRes = await app.request(
+      'https://worker.local/api/admin/security-code/generate',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-        body: JSON.stringify({ newEmail: 'iamabdullah0777@gmail.com', currentPassword: OWNER_PASSWORD }),
+        body: JSON.stringify({ currentPassword: OWNER_PASSWORD }),
+      },
+      env
+    );
+    expect(genRes.status).toBe(200);
+    const genJson = (await genRes.json()) as { ok: boolean; securityCode: string; createdAt: number };
+    expect(genJson.ok).toBe(true);
+    expect(genJson.securityCode).toMatch(/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/);
+    const code1 = genJson.securityCode;
+    const rawCode1 = code1.replace(/-/g, '');
+
+    // Verify code is NOT stored in plaintext in admin_user
+    const dbRow = await env.DB
+      .prepare('SELECT security_code_hash, security_code_salt FROM admin_user WHERE id = 1')
+      .first<{ security_code_hash: string; security_code_salt: string }>();
+    expect(dbRow?.security_code_hash).toBeTruthy();
+    expect(dbRow?.security_code_hash).not.toContain(rawCode1);
+
+    // 3. Regenerate requires old code + password and invalidates old code
+    const regenRes = await app.request(
+      'https://worker.local/api/admin/security-code/generate',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
+        body: JSON.stringify({ currentPassword: OWNER_PASSWORD, oldSecurityCode: code1.toLowerCase() }),
+      },
+      env
+    );
+    expect(regenRes.status).toBe(200);
+    const { securityCode: code2 } = (await regenRes.json()) as { securityCode: string };
+    expect(code2).not.toBe(code1);
+
+    // 4. Rejects same email & invalid email
+    const sameRes = await app.request(
+      'https://worker.local/api/admin/email-change/change',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
+        body: JSON.stringify({ newEmail: 'iamabdullah0777@gmail.com', currentPassword: OWNER_PASSWORD, securityCode: code2 }),
       },
       env
     );
     expect(sameRes.status).toBe(400);
 
-    const badEmailRes = await app.request(
-      'https://worker.local/api/admin/email-change/request-otp',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-        body: JSON.stringify({ newEmail: 'not-an-email', currentPassword: OWNER_PASSWORD }),
-      },
-      env
-    );
-    expect(badEmailRes.status).toBe(400);
-
-    // 4. Rejects wrong password
-    const badPwRes = await app.request(
-      'https://worker.local/api/admin/email-change/request-otp',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-        body: JSON.stringify({ newEmail: 'newowner@gmail.com', currentPassword: 'WrongPassword123!' }),
-      },
-      env
-    );
-    expect(badPwRes.status).toBe(401);
-
-    // 5. Valid OTP request succeeds & enforces 60s resend cooldown
-    const reqRes = await app.request(
-      'https://worker.local/api/admin/email-change/request-otp',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-        body: JSON.stringify({ newEmail: 'newowner@gmail.com', currentPassword: OWNER_PASSWORD }),
-      },
-      env
-    );
-    expect(reqRes.status).toBe(200);
-    const reqJson = (await reqRes.json()) as { ok: boolean; maskedCurrentEmail: string; maskedNewEmail: string };
-    expect(reqJson.ok).toBe(true);
-    expect(reqJson.maskedCurrentEmail).toBe('ia*****@gmail.com');
-    expect(reqJson.maskedNewEmail).toBe('ne*****@gmail.com');
-
-    const cooldownRes = await app.request(
-      'https://worker.local/api/admin/email-change/request-otp',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-        body: JSON.stringify({ newEmail: 'newowner@gmail.com', currentPassword: OWNER_PASSWORD }),
-      },
-      env
-    );
-    expect(cooldownRes.status).toBe(429);
-
-    // 6. 5 wrong OTP attempts invalidate the OTP
+    // 5. Wrong code 5 times -> locks action for 30 min & logs security_code_failed / security_code_locked
     for (let i = 0; i < 4; i++) {
-      const badOtp = await app.request(
-        'https://worker.local/api/admin/email-change/verify-otp',
+      const badCode = await app.request(
+        'https://worker.local/api/admin/email-change/change',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-          body: JSON.stringify({ otp: '000000' }),
+          body: JSON.stringify({ newEmail: 'newowner@gmail.com', currentPassword: OWNER_PASSWORD, securityCode: code1 }),
         },
         env
       );
-      expect(badOtp.status).toBe(400);
+      expect(badCode.status).toBe(401);
     }
-    const fifthBadOtp = await app.request(
-      'https://worker.local/api/admin/email-change/verify-otp',
+    const fifthBad = await app.request(
+      'https://worker.local/api/admin/email-change/change',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-        body: JSON.stringify({ otp: '000000' }),
+        body: JSON.stringify({ newEmail: 'newowner@gmail.com', currentPassword: OWNER_PASSWORD, securityCode: 'WRONG-CODE-1234' }),
       },
       env
     );
-    expect(fifthBadOtp.status).toBe(429);
+    expect(fifthBad.status).toBe(429);
 
-    // 7. Insert a known salted-hash OTP and verify email update + audit log + 7-day limit
-    const { hashHex, saltHex } = await hashPassword('482913');
-    const now = Date.now();
-    await env.DB
-      .prepare(
-        'INSERT INTO email_change_otps (new_email, otp_hash, otp_salt, attempts, created_at, expires_at) VALUES (?, ?, ?, 0, ?, ?)'
-      )
-      .bind('newowner@gmail.com', hashHex, saltHex, now, now + 600_000)
-      .run();
-
-    const verifyRes = await app.request(
-      'https://worker.local/api/admin/email-change/verify-otp',
+    // Even valid code is blocked while locked for email_change scope
+    const lockedAttempt = await app.request(
+      'https://worker.local/api/admin/email-change/change',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-        body: JSON.stringify({ otp: '482913', revokeOtherSessions: false }),
+        body: JSON.stringify({ newEmail: 'newowner@gmail.com', currentPassword: OWNER_PASSWORD, securityCode: code2 }),
       },
       env
     );
-    expect(verifyRes.status).toBe(200);
-    const verifyJson = (await verifyRes.json()) as { ok: boolean; maskedEmail: string; nextAllowedAt: number };
-    expect(verifyJson.ok).toBe(true);
-    expect(verifyJson.maskedEmail).toBe('ne*****@gmail.com');
+    expect(lockedAttempt.status).toBe(429);
 
-    // Audit log recorded in login_attempts
-    const logsRes = await app.request(
-      'https://worker.local/api/admin/logs/logins',
-      { headers: { Cookie: cookie } },
+    // Clear rate limits for email_change to test successful email change + 7-day limit
+    await env.DB.prepare("DELETE FROM rate_limits WHERE key LIKE 'sec_code_%'").run();
+
+    // 6. Valid email change (case-insensitive, spaces/dashes ignored) updates email, revokes other sessions, enforces 7-day limit
+    const changeEmailRes = await app.request(
+      'https://worker.local/api/admin/email-change/change',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
+        body: JSON.stringify({
+          newEmail: 'newowner@gmail.com',
+          currentPassword: OWNER_PASSWORD,
+          securityCode: code2.toLowerCase().replace(/-/g, ' '),
+        }),
+      },
       env
     );
-    expect(logsRes.status).toBe(200);
-    const logsJson = (await logsRes.json()) as { items: Array<{ event?: string | null }> };
-    expect(logsJson.items.some((i) => i.event?.includes('Owner email changed'))).toBe(true);
+    expect(changeEmailRes.status).toBe(200);
+    const changeEmailJson = (await changeEmailRes.json()) as { ok: boolean; maskedEmail: string };
+    expect(changeEmailJson.maskedEmail).toBe('ne*****@gmail.com');
+
+    // Other session revoked, current kept
+    const otherCheck = await app.request('https://worker.local/api/admin/stats', { headers: { Cookie: secondLogin.cookie } }, env);
+    expect(otherCheck.status).toBe(401);
+    const curCheck = await app.request('https://worker.local/api/admin/stats', { headers: { Cookie: cookie } }, env);
+    expect(curCheck.status).toBe(200);
 
     // 7-day limit enforced server-side
     const sevenDayBlocked = await app.request(
-      'https://worker.local/api/admin/email-change/request-otp',
+      'https://worker.local/api/admin/email-change/change',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF, Cookie: cookie },
-        body: JSON.stringify({ newEmail: 'another@gmail.com', currentPassword: OWNER_PASSWORD }),
+        body: JSON.stringify({ newEmail: 'another@gmail.com', currentPassword: OWNER_PASSWORD, securityCode: code2 }),
       },
       env
     );
     expect(sevenDayBlocked.status).toBe(429);
 
-    const statusAfter = await app.request(
-      'https://worker.local/api/admin/email-change/status',
-      { headers: { Cookie: cookie } },
+    // 7. Forgot password via Security Code resets password & revokes ALL sessions
+    const forgotWrongEmail = await app.request(
+      'https://worker.local/api/admin/forgot-by-code',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF },
+        body: JSON.stringify({ email: 'wrong@gmail.com', securityCode: code2, newPassword: 'ResetPass999!' }),
+      },
       env
     );
-    const statusAfterJson = (await statusAfter.json()) as { maskedEmail: string; canChange: boolean };
-    expect(statusAfterJson.maskedEmail).toBe('ne*****@gmail.com');
-    expect(statusAfterJson.canChange).toBe(false);
+    expect(forgotWrongEmail.status).toBe(401);
+
+    const forgotOk = await app.request(
+      'https://worker.local/api/admin/forgot-by-code',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF },
+        body: JSON.stringify({ email: 'newowner@gmail.com', securityCode: code2, newPassword: 'ResetPass999!' }),
+      },
+      env
+    );
+    expect(forgotOk.status).toBe(200);
+
+    // All sessions revoked (even current cookie)
+    const afterForgotCheck = await app.request('https://worker.local/api/admin/stats', { headers: { Cookie: cookie } }, env);
+    expect(afterForgotCheck.status).toBe(401);
+
+    // Can log in with new email & new password
+    const newLoginRes = await app.request(
+      'https://worker.local/api/admin/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'X-Requested-With': CSRF },
+        body: JSON.stringify({ email: 'newowner@gmail.com', password: 'ResetPass999!' }),
+      },
+      env
+    );
+    expect(newLoginRes.status).toBe(200);
+    const newCookie = (newLoginRes.headers.get('Set-Cookie') ?? '').split(';')[0];
+
+    // Audit logs recorded and never contain plaintext code
+    const logsRes = await app.request('https://worker.local/api/admin/logs/logins', { headers: { Cookie: newCookie } }, env);
+    const logsText = await logsRes.text();
+    expect(logsText).toContain('security_code_failed');
+    expect(logsText).toContain('security_code_locked');
+    expect(logsText).toContain('email_changed');
+    expect(logsText).toContain('password_reset_by_code');
+    expect(logsText).not.toContain(rawCode1);
+    expect(logsText).not.toContain(code2.replace(/-/g, ''));
   });
 });

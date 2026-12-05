@@ -14,8 +14,12 @@ import { GEMINI_MODEL_CONFIG } from '../config/geminiModels';
 import {
   constantTimeEqualStr,
   createSessionToken,
+  formatSecurityCodeGrouped,
   generateRandomToken,
+  generateSecurityCode,
   hashPassword,
+  isValidSecurityCodeFormat,
+  normalizeSecurityCodeInput,
   sha256Hex,
   verifyPassword,
   verifySignedSessionToken,
@@ -52,10 +56,9 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const MIN_PASSWORD_LENGTH = 8;
 const EMAIL_CHANGE_COOLDOWN_DAYS = 7;
 const EMAIL_CHANGE_COOLDOWN_MS = EMAIL_CHANGE_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
-const EMAIL_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const EMAIL_OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
-const EMAIL_OTP_MAX_PER_HOUR = 3;
-const EMAIL_OTP_MAX_ATTEMPTS = 5;
+const SECURITY_CODE_FAIL_LIMIT = 5;
+const SECURITY_CODE_FAIL_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const SECURITY_CODE_LOCK_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
 const REQUIRED_CSRF_HEADER = 'CaptainKashafAdmin';
 
 function maskEmail(email: string): string {
@@ -73,17 +76,105 @@ function isValidEmailFormat(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 }
 
-/** Generates a cryptographically secure 6-digit numeric OTP using unbiased rejection sampling. */
-function generateSecureSixDigitOtp(): string {
-  const limit = 1_000_000;
-  const maxUnbiased = Math.floor(0x1_0000_0000 / limit) * limit;
-  const buf = new Uint32Array(1);
-  while (true) {
-    crypto.getRandomValues(buf);
-    if (buf[0] < maxUnbiased) {
-      return String(buf[0] % limit).padStart(6, '0');
-    }
+async function verifySecurityCodeWithRateLimit(params: {
+  db: D1Database;
+  admin: AdminUserRow;
+  rawCode: string;
+  ip: string;
+  actionScope: string;
+}): Promise<{ ok: true } | { ok: false; status: 400 | 401 | 429; error: string }> {
+  const { db, admin, rawCode, ip, actionScope } = params;
+  const now = Date.now();
+  const ownerLockKey = `sec_code_lock:owner:${actionScope}`;
+  const ipLockKey = `sec_code_lock:ip:${actionScope}:${ip}`;
+  const ownerFailKey = `sec_code_fail:owner:${actionScope}`;
+  const ipFailKey = `sec_code_fail:ip:${actionScope}:${ip}`;
+
+  const [ownerLock, ipLock] = await Promise.all([
+    isRateLimited({ db, key: ownerLockKey, limit: 1, windowMs: SECURITY_CODE_LOCK_WINDOW_MS }),
+    isRateLimited({ db, key: ipLockKey, limit: 1, windowMs: SECURITY_CODE_LOCK_WINDOW_MS }),
+  ]);
+  if (ownerLock.limited || ipLock.limited) {
+    const waitSec = Math.max(ownerLock.retryAfterSeconds, ipLock.retryAfterSeconds);
+    return {
+      ok: false,
+      status: 429,
+      error: `Too many failed security code attempts. Try again in ${Math.ceil(waitSec / 60)} minute(s).`,
+    };
   }
+
+  if (!admin.security_code_hash || !admin.security_code_salt) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Security Code has not been generated yet. Generate one in Account and Sessions first.',
+    };
+  }
+
+  const normalized = normalizeSecurityCodeInput(rawCode);
+  const validFormat = isValidSecurityCodeFormat(normalized);
+  const codeMatches = validFormat
+    ? await verifyPassword(normalized, admin.security_code_hash, admin.security_code_salt)
+    : false;
+
+  if (!codeMatches) {
+    const [ownerFail, ipFail] = await Promise.all([
+      checkRateLimit({
+        db,
+        key: ownerFailKey,
+        limit: SECURITY_CODE_FAIL_LIMIT,
+        windowMs: SECURITY_CODE_FAIL_WINDOW_MS,
+      }),
+      checkRateLimit({
+        db,
+        key: ipFailKey,
+        limit: SECURITY_CODE_FAIL_LIMIT,
+        windowMs: SECURITY_CODE_FAIL_WINDOW_MS,
+      }),
+    ]);
+
+    const lockedNow =
+      !ownerFail.allowed ||
+      !ipFail.allowed ||
+      ownerFail.remaining === 0 ||
+      ipFail.remaining === 0;
+
+    if (lockedNow) {
+      await Promise.all([
+        checkRateLimit({ db, key: ownerLockKey, limit: 1, windowMs: SECURITY_CODE_LOCK_WINDOW_MS }),
+        checkRateLimit({ db, key: ipLockKey, limit: 1, windowMs: SECURITY_CODE_LOCK_WINDOW_MS }),
+        db
+          .prepare('INSERT INTO login_attempts (time, ip, success, event) VALUES (?, ?, 0, ?)')
+          .bind(now, ip, `security_code_locked (${actionScope})`)
+          .run(),
+      ]);
+      return {
+        ok: false,
+        status: 429,
+        error: 'Too many failed security code attempts. Action locked for 30 minutes.',
+      };
+    }
+
+    await db
+      .prepare('INSERT INTO login_attempts (time, ip, success, event) VALUES (?, ?, 0, ?)')
+      .bind(now, ip, `security_code_failed (${actionScope})`)
+      .run();
+
+    return {
+      ok: false,
+      status: 401,
+      error: 'Invalid credentials or security code.',
+    };
+  }
+
+  await Promise.all([
+    clearRateLimit(db, ownerFailKey),
+    clearRateLimit(db, ipFailKey),
+    clearRateLimit(db, ownerLockKey),
+    clearRateLimit(db, ipLockKey),
+  ]);
+
+  return { ok: true };
 }
 const VALID_REPORT_STATUSES: ReportStatus[] = ['open', 'reviewing', 'resolved', 'dismissed'];
 const VALID_FILE_SORT_COLUMNS: Record<string, string> = {
@@ -397,7 +488,6 @@ export function createAdminRoutes() {
     }
 
     const submittedEmail = (body.email ?? '').trim().toLowerCase();
-    const ownerEmail = c.env.ADMIN_EMAIL.trim().toLowerCase();
     const password = body.password ?? '';
     const now = Date.now();
 
@@ -405,11 +495,12 @@ export function createAdminRoutes() {
       .prepare('SELECT * FROM admin_user WHERE id = 1')
       .first<AdminUserRow>();
 
+    const expectedEmail = (admin?.email || c.env.ADMIN_EMAIL).trim().toLowerCase();
     let ok = false;
     if (
       admin &&
-      constantTimeEqualStr(submittedEmail, ownerEmail) &&
-      constantTimeEqualStr(admin.email.toLowerCase(), ownerEmail)
+      expectedEmail &&
+      constantTimeEqualStr(submittedEmail, expectedEmail)
     ) {
       ok = await verifyPassword(password, admin.password_hash, admin.salt);
     } else {
@@ -535,6 +626,89 @@ export function createAdminRoutes() {
     return c.json({ ok: true, message: uniformMessage });
   });
 
+  // Forgot password using Owner Email + 12-char Security Code (no email required)
+  app.post('/forgot-by-code', async (c) => {
+    const ip = getClientIp(c.req.raw);
+    let body: { email?: string; securityCode?: string; newPassword?: string; turnstileToken?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    const turnstile = await verifyTurnstileToken({
+      token: body.turnstileToken,
+      secretKey: c.env.TURNSTILE_SECRET_KEY,
+      remoteIp: ip,
+    });
+    if (!turnstile.ok) {
+      return c.json({ error: turnstile.error ?? 'Security verification failed.' }, 403);
+    }
+
+    const submittedEmail = (body.email ?? '').trim().toLowerCase();
+    const rawCode = body.securityCode ?? '';
+    const newPassword = body.newPassword ?? '';
+
+    if (!isValidEmailFormat(submittedEmail)) {
+      return c.json({ error: 'Please enter a valid email address.' }, 400);
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > 256) {
+      return c.json(
+        { error: `New password must be at least ${MIN_PASSWORD_LENGTH} characters long.` },
+        400
+      );
+    }
+
+    const admin = await c.env.DB
+      .prepare('SELECT * FROM admin_user WHERE id = 1')
+      .first<AdminUserRow>();
+
+    if (!admin || !admin.security_code_hash || !admin.security_code_salt) {
+      return c.json(
+        {
+          error:
+            'Security Code reset is unavailable because no Security Code has been generated yet. Use Cloudflare Wrangler CLI to recover access.',
+        },
+        400
+      );
+    }
+
+    // Verify Security Code with rate limits (5 fails / 15m -> 30m lock per account & IP)
+    const codeCheck = await verifySecurityCodeWithRateLimit({
+      db: c.env.DB,
+      admin,
+      rawCode,
+      ip,
+      actionScope: 'forgot_by_code',
+    });
+    if (!codeCheck.ok) {
+      return c.json({ error: codeCheck.error }, codeCheck.status);
+    }
+
+    // Check email in constant time AFTER code check so we never leak whether email exists
+    const emailMatches = constantTimeEqualStr(submittedEmail, admin.email.trim().toLowerCase());
+    if (!emailMatches) {
+      return c.json({ error: 'Invalid credentials or security code.' }, 401);
+    }
+
+    const now = Date.now();
+    const { hashHex, saltHex } = await hashPassword(newPassword);
+    await c.env.DB.batch([
+      c.env.DB
+        .prepare('UPDATE admin_user SET password_hash = ?, salt = ? WHERE id = 1')
+        .bind(hashHex, saltHex),
+      c.env.DB.prepare('DELETE FROM admin_sessions'),
+      c.env.DB
+        .prepare('INSERT INTO login_attempts (time, ip, success, event) VALUES (?, ?, 1, ?)')
+        .bind(now, ip, 'password_reset_by_code'),
+    ]);
+
+    return c.json({
+      ok: true,
+      message: 'Password reset successfully. All sessions have been signed out. Please sign in with your new password.',
+    });
+  });
+
   // Reset password using one-time token (expires in 30 min, invalidates all sessions)
   app.post('/reset', async (c) => {
     let body: { token?: string; newPassword?: string };
@@ -603,6 +777,7 @@ export function createAdminRoutes() {
       path.endsWith('/login') ||
       path.endsWith('/logout') ||
       path.endsWith('/forgot') ||
+      path.endsWith('/forgot-by-code') ||
       path.endsWith('/reset')
     ) {
       return next();
@@ -1568,7 +1743,12 @@ export function createAdminRoutes() {
       );
     }
 
-    let body: { currentPassword?: string; newPassword?: string; revokeOtherSessions?: boolean };
+    let body: {
+      currentPassword?: string;
+      newPassword?: string;
+      securityCode?: string;
+      revokeOtherSessions?: boolean;
+    };
     try {
       body = await c.req.json();
     } catch {
@@ -1577,6 +1757,7 @@ export function createAdminRoutes() {
 
     const currentPassword = body.currentPassword ?? '';
     const newPassword = body.newPassword ?? '';
+    const securityCode = body.securityCode ?? '';
     const revokeOthers = body.revokeOtherSessions !== false;
 
     if (!currentPassword) {
@@ -1590,6 +1771,17 @@ export function createAdminRoutes() {
     }
     if (newPassword === currentPassword) {
       return c.json({ error: 'New password must be different from your current password.' }, 400);
+    }
+
+    const codeCheck = await verifySecurityCodeWithRateLimit({
+      db: c.env.DB,
+      admin: auth.admin,
+      rawCode: securityCode,
+      ip,
+      actionScope: 'change_password',
+    });
+    if (!codeCheck.ok) {
+      return c.json({ error: codeCheck.error }, codeCheck.status);
     }
 
     const currentValid = await verifyPassword(
@@ -1608,11 +1800,15 @@ export function createAdminRoutes() {
     }
 
     await clearRateLimit(c.env.DB, rateKey);
+    const now = Date.now();
     const { hashHex, saltHex } = await hashPassword(newPassword);
     const stmts: D1PreparedStatement[] = [
       c.env.DB
         .prepare('UPDATE admin_user SET password_hash = ?, salt = ? WHERE id = 1')
         .bind(hashHex, saltHex),
+      c.env.DB
+        .prepare('INSERT INTO login_attempts (time, ip, success, event) VALUES (?, ?, 1, ?)')
+        .bind(now, ip, 'password_changed'),
     ];
     if (revokeOthers) {
       stmts.push(
@@ -1631,6 +1827,98 @@ export function createAdminRoutes() {
     });
   });
 
+  app.get('/security-code/status', async (c) => {
+    const auth = await authenticateAdminSession(c);
+    if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+
+    const hasSecurityCode = Boolean(
+      auth.admin.security_code_hash && auth.admin.security_code_salt
+    );
+    return c.json({
+      hasSecurityCode,
+      createdAt: auth.admin.security_code_created_at ?? null,
+    });
+  });
+
+  app.post('/security-code/generate', async (c) => {
+    const auth = await authenticateAdminSession(c);
+    if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+
+    const ip = getClientIp(c.req.raw);
+    const pwRateKey = `sec_code_pw_fail:${ip}`;
+    const pwLock = await isRateLimited({
+      db: c.env.DB,
+      key: pwRateKey,
+      limit: 5,
+      windowMs: LOGIN_WINDOW_MS,
+    });
+    if (pwLock.limited) {
+      return c.json(
+        { error: `Too many failed password attempts. Try again in ${pwLock.retryAfterSeconds}s.` },
+        429
+      );
+    }
+
+    let body: { currentPassword?: string; oldSecurityCode?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    const currentPassword = body.currentPassword ?? '';
+    if (!currentPassword) {
+      return c.json({ error: 'Current password is required.' }, 400);
+    }
+
+    const currentValid = await verifyPassword(
+      currentPassword,
+      auth.admin.password_hash,
+      auth.admin.salt
+    );
+    if (!currentValid) {
+      await checkRateLimit({
+        db: c.env.DB,
+        key: pwRateKey,
+        limit: 5,
+        windowMs: LOGIN_WINDOW_MS,
+      });
+      return c.json({ error: 'Current password is incorrect.' }, 401);
+    }
+    await clearRateLimit(c.env.DB, pwRateKey);
+
+    const alreadyExists = Boolean(auth.admin.security_code_hash && auth.admin.security_code_salt);
+    if (alreadyExists) {
+      const codeCheck = await verifySecurityCodeWithRateLimit({
+        db: c.env.DB,
+        admin: auth.admin,
+        rawCode: body.oldSecurityCode ?? '',
+        ip,
+        actionScope: 'security_code_regen',
+      });
+      if (!codeCheck.ok) {
+        return c.json({ error: codeCheck.error }, codeCheck.status);
+      }
+    }
+
+    const now = Date.now();
+    const rawCode = generateSecurityCode();
+    const { hashHex, saltHex } = await hashPassword(rawCode);
+
+    await c.env.DB
+      .prepare(
+        'UPDATE admin_user SET security_code_hash = ?, security_code_salt = ?, security_code_created_at = ? WHERE id = 1'
+      )
+      .bind(hashHex, saltHex, now)
+      .run();
+
+    return c.json({
+      ok: true,
+      securityCode: formatSecurityCodeGrouped(rawCode),
+      createdAt: now,
+    });
+  });
+
   app.get('/email-change/status', async (c) => {
     const auth = await authenticateAdminSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
@@ -1642,25 +1930,20 @@ export function createAdminRoutes() {
         ? lastChanged + EMAIL_CHANGE_COOLDOWN_MS
         : null;
     const canChange = nextAllowedAt === null || now >= nextAllowedAt;
-
-    const latestOtp = await c.env.DB
-      .prepare('SELECT created_at FROM email_change_otps ORDER BY id DESC LIMIT 1')
-      .first<{ created_at: number }>();
-    const resendCooldownRemaining =
-      latestOtp && now - latestOtp.created_at < EMAIL_OTP_RESEND_COOLDOWN_MS
-        ? Math.ceil((EMAIL_OTP_RESEND_COOLDOWN_MS - (now - latestOtp.created_at)) / 1000)
-        : 0;
+    const hasSecurityCode = Boolean(
+      auth.admin.security_code_hash && auth.admin.security_code_salt
+    );
 
     return c.json({
       maskedEmail: maskEmail(auth.admin.email),
       emailLastChangedAt: lastChanged,
       nextAllowedAt,
       canChange,
-      resendCooldownRemaining,
+      hasSecurityCode,
     });
   });
 
-  app.post('/email-change/request-otp', async (c) => {
+  app.post('/email-change/change', async (c) => {
     const auth = await authenticateAdminSession(c);
     if (!auth) return c.json({ error: 'Unauthorized' }, 401);
 
@@ -1684,7 +1967,7 @@ export function createAdminRoutes() {
       }
     }
 
-    let body: { newEmail?: string; currentPassword?: string };
+    let body: { newEmail?: string; currentPassword?: string; securityCode?: string };
     try {
       body = await c.req.json();
     } catch {
@@ -1693,6 +1976,7 @@ export function createAdminRoutes() {
 
     const newEmail = (body.newEmail ?? '').trim().toLowerCase();
     const currentPassword = body.currentPassword ?? '';
+    const securityCode = body.securityCode ?? '';
 
     if (!isValidEmailFormat(newEmail)) {
       return c.json({ error: 'Please enter a valid email address.' }, 400);
@@ -1735,211 +2019,37 @@ export function createAdminRoutes() {
     }
     await clearRateLimit(c.env.DB, pwRateKey);
 
-    // 60-second resend cooldown
-    const latestOtp = await c.env.DB
-      .prepare('SELECT created_at FROM email_change_otps ORDER BY id DESC LIMIT 1')
-      .first<{ created_at: number }>();
-    if (latestOtp && now - latestOtp.created_at < EMAIL_OTP_RESEND_COOLDOWN_MS) {
-      const waitSec = Math.ceil((EMAIL_OTP_RESEND_COOLDOWN_MS - (now - latestOtp.created_at)) / 1000);
-      return c.json(
-        {
-          error: `Please wait ${waitSec}s before requesting another OTP.`,
-          retryAfterSeconds: waitSec,
-        },
-        429
-      );
+    // Verify 12-char Security Code with rate limits
+    const codeCheck = await verifySecurityCodeWithRateLimit({
+      db: c.env.DB,
+      admin: auth.admin,
+      rawCode: securityCode,
+      ip,
+      actionScope: 'email_change',
+    });
+    if (!codeCheck.ok) {
+      return c.json({ error: codeCheck.error }, codeCheck.status);
     }
 
-    // Max 3 OTP requests per hour
-    const oneHourAgo = now - 60 * 60 * 1000;
-    const hourlyRow = await c.env.DB
-      .prepare('SELECT COUNT(*) AS cnt FROM email_change_otps WHERE created_at >= ?')
-      .bind(oneHourAgo)
-      .first<{ cnt: number }>();
-    if ((hourlyRow?.cnt ?? 0) >= EMAIL_OTP_MAX_PER_HOUR) {
-      return c.json(
-        { error: 'Maximum 3 OTP requests per hour reached. Please try again later.' },
-        429
-      );
-    }
-
-    const otp = generateSecureSixDigitOtp();
-    const { hashHex: otpHash, saltHex: otpSalt } = await hashPassword(otp);
-    const expiresAt = now + EMAIL_OTP_TTL_MS;
+    const oldEmailMasked = maskEmail(auth.admin.email);
+    const newEmailMasked = maskEmail(newEmail);
 
     await c.env.DB.batch([
-      c.env.DB.prepare('UPDATE email_change_otps SET used_at = ? WHERE used_at IS NULL').bind(now),
-      c.env.DB
-        .prepare(
-          'INSERT INTO email_change_otps (new_email, otp_hash, otp_salt, attempts, created_at, expires_at) VALUES (?, ?, ?, 0, ?, ?)'
-        )
-        .bind(newEmail, otpHash, otpSalt, now, expiresAt),
-      c.env.DB
-        .prepare('INSERT INTO login_attempts (time, ip, success, event) VALUES (?, ?, 1, ?)')
-        .bind(now, ip, `Owner email change OTP requested (to ${maskEmail(newEmail)})`),
-    ]);
-
-    const emailPayload = buildEmailChangeOtpEmail({
-      otp,
-      newEmailMasked: maskEmail(newEmail),
-    });
-    const emailResult = await sendEmailDetailed(c.env, {
-      to: auth.admin.email,
-      ...emailPayload,
-    });
-
-    if (!emailResult.ok && c.env.EMAIL_API_KEY) {
-      await c.env.DB
-        .prepare('UPDATE email_change_otps SET used_at = ? WHERE used_at IS NULL')
-        .bind(now)
-        .run();
-      return c.json(
-        {
-          error: `Could not send verification email (${emailResult.status ? `HTTP ${emailResult.status}` : 'network error'}): ${emailResult.error ?? 'Unknown email provider error'}`,
-        },
-        emailResult.status === 403 ? 403 : 502
-      );
-    }
-
-    return c.json({
-      ok: true,
-      maskedCurrentEmail: maskEmail(auth.admin.email),
-      maskedNewEmail: maskEmail(newEmail),
-      expiresInSeconds: Math.floor(EMAIL_OTP_TTL_MS / 1000),
-      resendCooldownSeconds: Math.floor(EMAIL_OTP_RESEND_COOLDOWN_MS / 1000),
-      emailSent: emailResult.ok,
-    });
-  });
-
-  app.post('/email-change/verify-otp', async (c) => {
-    const auth = await authenticateAdminSession(c);
-    if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-
-    const now = Date.now();
-    const ip = getClientIp(c.req.raw);
-
-    // Server-side 7-day limit enforcement
-    const lastChanged = auth.admin.email_last_changed_at ?? null;
-    if (typeof lastChanged === 'number' && lastChanged > 0) {
-      const nextAllowedAt = lastChanged + EMAIL_CHANGE_COOLDOWN_MS;
-      if (now < nextAllowedAt) {
-        return c.json(
-          {
-            error: `Owner email can only be changed once every ${EMAIL_CHANGE_COOLDOWN_DAYS} days.`,
-            nextAllowedAt,
-          },
-          429
-        );
-      }
-    }
-
-    let body: { otp?: string; revokeOtherSessions?: boolean };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'Invalid JSON request body.' }, 400);
-    }
-
-    const otp = (body.otp ?? '').trim();
-    const revokeOtherSessions = body.revokeOtherSessions === true;
-
-    if (!/^\d{6}$/.test(otp)) {
-      return c.json({ error: 'Please enter the 6-digit verification code.' }, 400);
-    }
-
-    const otpRow = await c.env.DB
-      .prepare(
-        'SELECT id, new_email, otp_hash, otp_salt, attempts, expires_at FROM email_change_otps WHERE used_at IS NULL ORDER BY id DESC LIMIT 1'
-      )
-      .first<{
-        id: number;
-        new_email: string;
-        otp_hash: string;
-        otp_salt: string;
-        attempts: number;
-        expires_at: number;
-      }>();
-
-    if (!otpRow || otpRow.expires_at <= now) {
-      return c.json({ error: 'OTP has expired or is invalid. Please request a new code.' }, 400);
-    }
-
-    if (otpRow.attempts >= EMAIL_OTP_MAX_ATTEMPTS) {
-      await c.env.DB
-        .prepare('UPDATE email_change_otps SET used_at = ? WHERE id = ?')
-        .bind(now, otpRow.id)
-        .run();
-      return c.json(
-        { error: 'Too many wrong OTP attempts. This code has been invalidated.' },
-        429
-      );
-    }
-
-    const validOtp = await verifyPassword(otp, otpRow.otp_hash, otpRow.otp_salt);
-    if (!validOtp) {
-      const nextAttempts = otpRow.attempts + 1;
-      const shouldInvalidate = nextAttempts >= EMAIL_OTP_MAX_ATTEMPTS;
-      await c.env.DB
-        .prepare(
-          shouldInvalidate
-            ? 'UPDATE email_change_otps SET attempts = ?, used_at = ? WHERE id = ?'
-            : 'UPDATE email_change_otps SET attempts = ? WHERE id = ?'
-        )
-        .bind(...(shouldInvalidate ? [nextAttempts, now, otpRow.id] : [nextAttempts, otpRow.id]))
-        .run();
-
-      const remaining = Math.max(0, EMAIL_OTP_MAX_ATTEMPTS - nextAttempts);
-      return c.json(
-        {
-          error: shouldInvalidate
-            ? 'Too many wrong OTP attempts. This code has been invalidated.'
-            : `Invalid verification code. ${remaining} attempt(s) remaining.`,
-          attemptsRemaining: remaining,
-        },
-        shouldInvalidate ? 429 : 400
-      );
-    }
-
-    const oldEmail = auth.admin.email;
-    const oldEmailMasked = maskEmail(oldEmail);
-    const newEmailMasked = maskEmail(otpRow.new_email);
-
-    const stmts: D1PreparedStatement[] = [
-      c.env.DB.prepare('UPDATE email_change_otps SET used_at = ? WHERE id = ?').bind(now, otpRow.id),
       c.env.DB
         .prepare('UPDATE admin_user SET email = ?, email_last_changed_at = ? WHERE id = 1')
-        .bind(otpRow.new_email, now),
+        .bind(newEmail, now),
+      c.env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash != ?').bind(auth.tokenHash),
       c.env.DB
         .prepare('INSERT INTO login_attempts (time, ip, success, event) VALUES (?, ?, 1, ?)')
-        .bind(now, ip, `Owner email changed (${oldEmailMasked} -> ${newEmailMasked})`),
-    ];
-    if (revokeOtherSessions) {
-      stmts.push(
-        c.env.DB
-          .prepare('DELETE FROM admin_sessions WHERE token_hash != ?')
-          .bind(auth.tokenHash)
-      );
-    }
-    await c.env.DB.batch(stmts);
-
-    const noticePayload = buildEmailChangedNoticeEmail({
-      oldEmailMasked,
-      newEmailMasked,
-    });
-    await sendEmail(c.env, {
-      to: oldEmail,
-      ...noticePayload,
-    });
+        .bind(now, ip, `email_changed (${oldEmailMasked} -> ${newEmailMasked})`),
+    ]);
 
     return c.json({
       ok: true,
       maskedEmail: newEmailMasked,
       emailLastChangedAt: now,
       nextAllowedAt: now + EMAIL_CHANGE_COOLDOWN_MS,
-      revokedOtherSessions: revokeOtherSessions,
-      message: revokeOtherSessions
-        ? 'Owner email updated and other active sessions signed out.'
-        : 'Owner email updated successfully.',
+      message: 'Owner email updated and all other active sessions signed out.',
     });
   });
 
