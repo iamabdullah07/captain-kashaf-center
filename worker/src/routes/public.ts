@@ -8,7 +8,11 @@ import {
   hmacSign,
   sha256Hex,
 } from '../services/cryptoUtils';
-import { FILE_SIZE_LIMITS, validateUploadedFileHeader } from '../services/magicBytes';
+import {
+  FILE_SIZE_LIMITS,
+  validateDeclaredFileMetadata,
+  validateUploadedFileHeader,
+} from '../services/magicBytes';
 import { sanitizeDisplayFilename, validateTargetUrl } from '../services/urlValidator';
 import {
   checkRateLimit,
@@ -18,6 +22,7 @@ import {
 } from '../services/rateLimit';
 import { verifyTurnstileToken } from '../services/turnstile';
 import {
+  cleanupExpiredReservations,
   getStorageStats,
   HARD_STOP_BYTES,
   maybeSendStorageAlert,
@@ -29,7 +34,7 @@ import { renderStatusHtml } from '../views/statusPages';
 import { renderOfficeViewerHtml, type OfficeExtension } from '../views/officeViewer';
 
 const HOUR_MS = 60 * 60 * 1000;
-const RESERVATION_TTL_MS = 30 * 60 * 1000;
+const RESERVATION_TTL_MS = 15 * 60 * 1000;
 const SOURCE_TICKET_TTL_MS = 2 * HOUR_MS;
 const CONVERTED_TICKET_TTL_MS = 5 * 60 * 1000;
 const HEADER_PROBE_LIMIT = 16 * 1024; // 16 KB magic-byte peek
@@ -370,10 +375,125 @@ export function createPublicRoutes() {
     );
   });
 
-  // 2a. Reserve a short ID before client-side QR embedding so the QR inside a saved PDF points to that PDF itself
+  // 2a. Reserve a short ID before client-side QR embedding or parallel upload
   app.post('/api/upload/reserve', async (c) => {
     const ip = getClientIp(c.req.raw);
     const uploadRateLimit = getUploadRateLimitConfig(c.env);
+
+    let body: {
+      sourceId?: string;
+      deleteToken?: string;
+      turnstileToken?: string;
+      fileName?: string;
+      sizeBytes?: number;
+      category?: string;
+      mimeType?: string;
+    } = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    const now = Date.now();
+    const isPreUploadReserve =
+      body.fileName !== undefined || body.sizeBytes !== undefined || body.category !== undefined;
+
+    if (isPreUploadReserve) {
+      const rate = await checkRateLimit({
+        db: c.env.DB,
+        key: `upload:${ip}`,
+        limit: uploadRateLimit.maxUploads,
+        windowMs: uploadRateLimit.windowMs,
+      });
+
+      if (!rate.allowed) {
+        const windowLabel = formatRateWindowLabel(uploadRateLimit.windowSeconds);
+        c.header('Retry-After', String(rate.retryAfterSeconds));
+        return c.json(
+          {
+            error: `Upload limit reached (${uploadRateLimit.maxUploads}/${windowLabel}). Please try again in ${rate.retryAfterSeconds}s.`,
+          },
+          429
+        );
+      }
+
+      const rawFilename = typeof body.fileName === 'string' ? body.fileName.trim() : '';
+      const rawCategory = typeof body.category === 'string' ? body.category.trim() : '';
+      const rawSize = typeof body.sizeBytes === 'number' ? body.sizeBytes : Number(body.sizeBytes ?? 0);
+
+      const metaCheck = validateDeclaredFileMetadata({
+        filename: rawFilename,
+        category: rawCategory,
+        sizeBytes: rawSize,
+      });
+      if (!metaCheck.ok) {
+        return c.json({ error: metaCheck.error }, metaCheck.status);
+      }
+
+      const turnstileToken = (body.turnstileToken ?? '').trim();
+      if (metaCheck.category !== 'document' || turnstileToken.length > 0) {
+        const turnstile = await verifyTurnstileToken({
+          token: turnstileToken,
+          secretKey: c.env.TURNSTILE_SECRET_KEY,
+          remoteIp: ip,
+        });
+        if (!turnstile.ok) {
+          return c.json({ error: turnstile.error ?? 'Security check failed.' }, 403);
+        }
+      }
+
+      // Single storage stats check at reserve time (emergency cleanup if near hard stop)
+      let stats = await getStorageStats(c.env.DB);
+      if (stats.total_bytes + rawSize > HARD_STOP_BYTES) {
+        await runStorageCleanup({
+          env: c.env,
+          trigger: 'upload',
+          force: true,
+          originUrl: new URL(c.req.url).origin,
+        });
+        stats = await getStorageStats(c.env.DB);
+        if (stats.total_bytes + rawSize > HARD_STOP_BYTES) {
+          return c.json(
+            { error: 'Storage is currently full and cannot accommodate this file even after cleanup.' },
+            507
+          );
+        }
+      }
+
+      const id = await allocateUniqueId(c.env.DB, now);
+      const uploadToken = generateRandomToken(32);
+      const uploadTokenHash = await sha256Hex(uploadToken);
+      const deleteToken = generateRandomToken(32);
+      const deleteTokenHash = await sha256Hex(deleteToken);
+      const expiresAt = now + RESERVATION_TTL_MS;
+      const safeName = sanitizeDisplayFilename(rawFilename);
+      const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim().slice(0, 120) || null : null;
+
+      await c.env.DB
+        .prepare(
+          `INSERT INTO upload_reservations (
+            id, token_hash, source_id, expires_at, used_at,
+            status, file_name, mime_type, size_bytes, category, delete_token_hash, created_at
+          ) VALUES (?, ?, NULL, ?, NULL, 'reserved', ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(id, uploadTokenHash, expiresAt, safeName, mimeType, rawSize, metaCheck.category, deleteTokenHash, now)
+        .run();
+
+      return c.json(
+        {
+          id,
+          shortUrl: buildShortUrl(c.req.url, id),
+          deleteToken,
+          uploadToken,
+          reserveToken: uploadToken,
+          expiresAt,
+        },
+        201
+      );
+    }
+
+    // Legacy source-ticket / Turnstile reservation flow (post-edit PDF commit)
     const rate = await checkRateLimit({
       db: c.env.DB,
       key: `reserve:${ip}`,
@@ -392,14 +512,6 @@ export function createPublicRoutes() {
       );
     }
 
-    let body: { sourceId?: string; deleteToken?: string; turnstileToken?: string } = {};
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'Invalid JSON request body.' }, 400);
-    }
-
-    const now = Date.now();
     const sourceId = (body.sourceId ?? '').trim();
     const deleteToken = (body.deleteToken ?? '').trim();
 
@@ -431,10 +543,10 @@ export function createPublicRoutes() {
 
     await c.env.DB
       .prepare(
-        `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at)
-         VALUES (?, ?, ?, ?, NULL)`
+        `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at, status, created_at)
+         VALUES (?, ?, ?, ?, NULL, 'reserved', ?)`
       )
-      .bind(id, tokenHash, sourceId || null, expiresAt)
+      .bind(id, tokenHash, sourceId || null, expiresAt, now)
       .run();
 
     return c.json(
@@ -451,34 +563,15 @@ export function createPublicRoutes() {
   // 2. Upload file (image, document, video)
   // Supports raw binary streaming (X-File-Name + X-File-Category + Content-Length) to stay well within
   // 128 MB Worker RAM even on 50 MB video uploads, as well as standard multipart/form-data.
-  app.post('/api/upload', async (c) => {
+  const handleUpload = async (c: Context<{ Bindings: Env }>, pathReservedId?: string) => {
     const ip = getClientIp(c.req.raw);
-    const uploadRateLimit = getUploadRateLimitConfig(c.env);
-    const rate = await checkRateLimit({
-      db: c.env.DB,
-      key: `upload:${ip}`,
-      limit: uploadRateLimit.maxUploads,
-      windowMs: uploadRateLimit.windowMs,
-    });
-
-    if (!rate.allowed) {
-      const windowLabel = formatRateWindowLabel(uploadRateLimit.windowSeconds);
-      c.header('Retry-After', String(rate.retryAfterSeconds));
-      return c.json(
-        {
-          error: `Upload limit reached (${uploadRateLimit.maxUploads}/${windowLabel}). Please try again in ${rate.retryAfterSeconds}s.`,
-        },
-        429
-      );
-    }
-
     const contentType = (c.req.header('Content-Type') ?? '').toLowerCase();
     const isMultipart = contentType.startsWith('multipart/form-data');
 
     let filename = '';
     let categoryRaw = '';
     let turnstileToken: string | undefined;
-    let reservedId = '';
+    let reservedId = (pathReservedId ?? '').trim();
     let reserveToken = '';
     let declaredSize = 0;
     let firstChunk: Uint8Array;
@@ -501,8 +594,10 @@ export function createPublicRoutes() {
       filename = file.name || 'upload';
       categoryRaw = String(formData.get('category') ?? '');
       turnstileToken = String(formData.get('turnstileToken') ?? '');
-      reservedId = String(formData.get('reservedId') ?? '').trim();
-      reserveToken = String(formData.get('reserveToken') ?? '').trim();
+      if (!reservedId) {
+        reservedId = String(formData.get('reservedId') ?? '').trim();
+      }
+      reserveToken = String(formData.get('uploadToken') ?? formData.get('reserveToken') ?? '').trim();
       declaredSize = file.size;
 
       const headBuf = await file.slice(0, HEADER_PROBE_LIMIT).arrayBuffer();
@@ -511,10 +606,7 @@ export function createPublicRoutes() {
         fullMultipartBytes = new Uint8Array(await file.arrayBuffer());
       } else {
         restReader = file.stream().getReader();
-        // Discard probe bytes already read from stream? Wait: reading file.stream() starts at 0!
-        // So if > HEADER_PROBE_LIMIT, pass restReader starting from 0 and ignore firstChunk duplicate.
         firstChunk = new Uint8Array(headBuf);
-        // Better: skip file.slice() duplicate by streaming from file.stream() directly below!
       }
     } else {
       const encodedName = c.req.header('X-File-Name') ?? '';
@@ -525,8 +617,10 @@ export function createPublicRoutes() {
       }
       categoryRaw = c.req.header('X-File-Category') ?? '';
       turnstileToken = c.req.header('X-Turnstile-Token') ?? '';
-      reservedId = (c.req.header('X-Reserved-Id') ?? '').trim();
-      reserveToken = (c.req.header('X-Reserve-Token') ?? '').trim();
+      if (!reservedId) {
+        reservedId = (c.req.header('X-Reserved-Id') ?? '').trim();
+      }
+      reserveToken = (c.req.header('X-Upload-Token') ?? c.req.header('X-Reserve-Token') ?? '').trim();
       declaredSize = Number.parseInt(c.req.header('Content-Length') ?? '0', 10);
 
       if (!c.req.raw.body) {
@@ -555,7 +649,30 @@ export function createPublicRoutes() {
 
     if ((reservedId && !reserveToken) || (!reservedId && reserveToken)) {
       if (restReader) await restReader.cancel().catch(() => {});
-      return c.json({ error: 'Both reserved ID and reservation token are required.' }, 400);
+      return c.json({ error: 'Both reserved ID and upload token are required.' }, 400);
+    }
+
+    // Skip rate limit for reserved uploads (already rate-limited at /api/upload/reserve)
+    if (!reservedId) {
+      const uploadRateLimit = getUploadRateLimitConfig(c.env);
+      const rate = await checkRateLimit({
+        db: c.env.DB,
+        key: `upload:${ip}`,
+        limit: uploadRateLimit.maxUploads,
+        windowMs: uploadRateLimit.windowMs,
+      });
+
+      if (!rate.allowed) {
+        if (restReader) await restReader.cancel().catch(() => {});
+        const windowLabel = formatRateWindowLabel(uploadRateLimit.windowSeconds);
+        c.header('Retry-After', String(rate.retryAfterSeconds));
+        return c.json(
+          {
+            error: `Upload limit reached (${uploadRateLimit.maxUploads}/${windowLabel}). Please try again in ${rate.retryAfterSeconds}s.`,
+          },
+          429
+        );
+      }
     }
 
     const now = Date.now();
@@ -563,34 +680,52 @@ export function createPublicRoutes() {
     let convertedTicketNonce: string | null = null;
 
     let resolvedReservedId = reservedId;
+    let reservedDeleteTokenHash: string | null = null;
     if (reservedId) {
-      const reservation = await c.env.DB
-        .prepare(
-          'SELECT id, token_hash, expires_at, used_at FROM upload_reservations WHERE id = ? COLLATE NOCASE'
-        )
-        .bind(reservedId)
-        .first<{ id: string; token_hash: string; expires_at: number; used_at: number | null }>();
+      const [reservation, existingFile, incomingHash] = await Promise.all([
+        c.env.DB
+          .prepare(
+            'SELECT id, token_hash, expires_at, used_at, status, delete_token_hash, category FROM upload_reservations WHERE id = ? COLLATE NOCASE'
+          )
+          .bind(reservedId)
+          .first<{
+            id: string;
+            token_hash: string;
+            expires_at: number;
+            used_at: number | null;
+            status: string | null;
+            delete_token_hash: string | null;
+            category: string | null;
+          }>(),
+        c.env.DB
+          .prepare('SELECT 1 FROM links_files WHERE id = ? COLLATE NOCASE')
+          .bind(reservedId)
+          .first(),
+        sha256Hex(reserveToken),
+      ]);
 
-      const incomingHash = await sha256Hex(reserveToken);
       if (
         !reservation ||
         reservation.used_at !== null ||
+        (reservation.status && reservation.status !== 'reserved') ||
         reservation.expires_at <= now ||
         !constantTimeEqualStr(incomingHash, reservation.token_hash)
       ) {
         if (restReader) await restReader.cancel().catch(() => {});
-        return c.json({ error: 'Invalid or expired upload reservation.' }, 403);
+        return c.json({ error: 'Invalid, cancelled, or expired upload reservation.' }, 403);
       }
 
-      const existingFile = await c.env.DB
-        .prepare('SELECT 1 FROM links_files WHERE id = ? COLLATE NOCASE')
-        .bind(reservation.id)
-        .first();
+      if (reservation.category && reservation.category !== category) {
+        if (restReader) await restReader.cancel().catch(() => {});
+        return c.json({ error: 'Upload category does not match reserved category.' }, 400);
+      }
+
       if (existingFile) {
         if (restReader) await restReader.cancel().catch(() => {});
         return c.json({ error: 'Reserved ID is already taken.' }, 409);
       }
       resolvedReservedId = reservation.id;
+      reservedDeleteTokenHash = reservation.delete_token_hash ?? null;
     } else if (convertedUploadTicket) {
       const secret = getConvertedTicketSecret(c.env);
       const checkedTicket =
@@ -652,35 +787,29 @@ export function createPublicRoutes() {
       return c.json({ error: 'Conversion upload ticket is only valid for PDF files.' }, 403);
     }
 
-    // Storage space check + emergency cleanup if near 9.5 GB hard stop
-    let stats = await getStorageStats(c.env.DB);
-    if (stats.total_bytes + declaredSize > HARD_STOP_BYTES) {
-      await runStorageCleanup({
-        env: c.env,
-        trigger: 'upload',
-        force: true,
-        originUrl: new URL(c.req.url).origin,
-      });
-      stats = await getStorageStats(c.env.DB);
+    // Storage space check (skipped for reserved uploads since /api/upload/reserve already checked)
+    if (!reservedId) {
+      let stats = await getStorageStats(c.env.DB);
       if (stats.total_bytes + declaredSize > HARD_STOP_BYTES) {
-        if (restReader) await restReader.cancel().catch(() => {});
-        return c.json(
-          { error: 'Storage is currently full and cannot accommodate this file even after cleanup.' },
-          507
-        );
+        await runStorageCleanup({
+          env: c.env,
+          trigger: 'upload',
+          force: true,
+          originUrl: new URL(c.req.url).origin,
+        });
+        stats = await getStorageStats(c.env.DB);
+        if (stats.total_bytes + declaredSize > HARD_STOP_BYTES) {
+          if (restReader) await restReader.cancel().catch(() => {});
+          return c.json(
+            { error: 'Storage is currently full and cannot accommodate this file even after cleanup.' },
+            507
+          );
+        }
       }
     }
 
     let id: string;
     if (reservedId) {
-      const claim = await c.env.DB
-        .prepare('UPDATE upload_reservations SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?')
-        .bind(now, resolvedReservedId, now)
-        .run();
-      if (!claim.meta.changes) {
-        if (restReader) await restReader.cancel().catch(() => {});
-        return c.json({ error: 'Upload reservation was already used or expired.' }, 409);
-      }
       id = resolvedReservedId;
     } else {
       if (convertedTicketNonce) {
@@ -698,8 +827,8 @@ export function createPublicRoutes() {
 
     const r2Key = `${category}/${crypto.randomUUID()}.${validation.meta.extension}`;
     const safeName = sanitizeDisplayFilename(filename);
-    const deleteToken = generateRandomToken(32);
-    const deleteTokenHash = await sha256Hex(deleteToken);
+    const deleteToken = reservedDeleteTokenHash ? undefined : generateRandomToken(32);
+    const deleteTokenHash = reservedDeleteTokenHash ?? (await sha256Hex(deleteToken!));
 
     let actualSize = 0;
 
@@ -842,6 +971,23 @@ export function createPublicRoutes() {
       return c.json({ error: message }, 400);
     }
 
+    if (reservedId) {
+      const claim = await c.env.DB
+        .prepare(
+          `UPDATE upload_reservations
+           SET used_at = ?, status = 'ready', r2_key = ?
+           WHERE id = ? AND status = 'reserved' AND used_at IS NULL AND expires_at > ?`
+        )
+        .bind(now, r2Key, id, now)
+        .run();
+
+      if (!claim.meta.changes) {
+        // Reservation was cancelled or expired while streaming (late-finish race) — clean up R2 object
+        await c.env.FILES.delete(r2Key).catch(() => {});
+        return c.json({ error: 'Upload reservation was cancelled, already used, or expired.' }, 409);
+      }
+    }
+
     // Record in D1 & update running storage ledger atomically
     await c.env.DB.batch([
       c.env.DB
@@ -858,19 +1004,20 @@ export function createPublicRoutes() {
     ]);
 
     const originUrl = new URL(c.req.url).origin;
-    // Run automatic cleanup check (excludes newly uploaded file)
-    await runStorageCleanup({
-      env: c.env,
-      trigger: 'upload',
-      excludeId: id,
-      originUrl,
-    });
-
-    // Optional background 70% alert email & daily storage snapshot
-    void runInBackground(c, maybeSendStorageAlert(c.env, now));
-    await runInBackground(
+    // Run automatic cleanup, expired reservation cleanup, 70% alert, & daily snapshot off the critical path
+    void runInBackground(
       c,
-      getStorageStats(c.env.DB).then((s) => recordDailyStorageSnapshot(c.env.DB, s.total_bytes, now))
+      Promise.allSettled([
+        runStorageCleanup({
+          env: c.env,
+          trigger: 'upload',
+          excludeId: id,
+          originUrl,
+        }),
+        cleanupExpiredReservations(c.env, now),
+        maybeSendStorageAlert(c.env, now),
+        getStorageStats(c.env.DB).then((s) => recordDailyStorageSnapshot(c.env.DB, s.total_bytes, now)),
+      ])
     );
 
     // Optionally pre-reserve the next short ID for DocumentQrEditor so Generate needs zero extra /reserve round-trips
@@ -884,10 +1031,10 @@ export function createPublicRoutes() {
       const nextExpiresAt = now + RESERVATION_TTL_MS;
       await c.env.DB
         .prepare(
-          `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at)
-           VALUES (?, ?, ?, ?, NULL)`
+          `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at, status, created_at)
+           VALUES (?, ?, ?, ?, NULL, 'reserved', ?)`
         )
-        .bind(nextId, nextTokenHash, id, nextExpiresAt)
+        .bind(nextId, nextTokenHash, id, nextExpiresAt, now)
         .run();
       nextReservation = {
         id: nextId,
@@ -905,12 +1052,105 @@ export function createPublicRoutes() {
         mimeType: validation.meta.mimeType,
         sizeBytes: actualSize,
         shortUrl: buildShortUrl(c.req.url, id),
-        deleteToken,
+        ...(deleteToken ? { deleteToken } : {}),
+        status: 'ready',
         createdAt: now,
         ...(nextReservation ? { nextReservation } : {}),
       },
       201
     );
+  };
+
+  app.post('/api/upload', (c) => handleUpload(c));
+  app.put('/api/upload/:id', (c) => handleUpload(c, c.req.param('id')));
+
+  // 2c. Cancel or delete an upload/reservation (deletes R2 object first, then D1 row)
+  app.delete('/api/upload/:id', async (c) => {
+    const rawId = (c.req.param('id') ?? '').trim();
+    let token = c.req.header('X-Delete-Token') ?? c.req.header('X-Upload-Token') ?? c.req.query('token') ?? '';
+    if (!token) {
+      try {
+        const body = (await c.req.json()) as { deleteToken?: string; uploadToken?: string };
+        token = body.deleteToken ?? body.uploadToken ?? '';
+      } catch {
+        // Ignore empty body
+      }
+    }
+
+    if (!token) {
+      return c.json({ error: 'Delete or upload token is required.' }, 401);
+    }
+
+    const [fileRow, reservation, incomingHash] = await Promise.all([
+      c.env.DB
+        .prepare('SELECT * FROM links_files WHERE id = ? COLLATE NOCASE')
+        .bind(rawId)
+        .first<LinkFileRow>(),
+      c.env.DB
+        .prepare(
+          'SELECT id, token_hash, delete_token_hash, status, r2_key FROM upload_reservations WHERE id = ? COLLATE NOCASE'
+        )
+        .bind(rawId)
+        .first<{
+          id: string;
+          token_hash: string;
+          delete_token_hash: string | null;
+          status: string | null;
+          r2_key: string | null;
+        }>(),
+      sha256Hex(token),
+    ]);
+
+    if (fileRow) {
+      if (fileRow.status !== 'active') {
+        return c.json({ error: 'Item is already removed or blocked.' }, 410);
+      }
+      if (!fileRow.delete_token_hash || !constantTimeEqualStr(incomingHash, fileRow.delete_token_hash)) {
+        return c.json({ error: 'Invalid delete token.' }, 403);
+      }
+
+      // Delete R2 object first, then update D1
+      if (fileRow.r2_key) {
+        await c.env.FILES.delete(fileRow.r2_key);
+      }
+      const stmts: D1PreparedStatement[] = [
+        c.env.DB
+          .prepare("UPDATE links_files SET status = 'removed', removed_reason = 'uploader_delete' WHERE id = ?")
+          .bind(fileRow.id),
+      ];
+      if (fileRow.size_bytes > 0) {
+        stmts.push(
+          c.env.DB
+            .prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1')
+            .bind(fileRow.size_bytes)
+        );
+      }
+      await c.env.DB.batch(stmts);
+      await purgeShortLinkCache(new URL(c.req.url).origin, fileRow.id);
+      return c.json({ ok: true, id: fileRow.id, message: 'Deleted successfully.' });
+    }
+
+    if (!reservation) {
+      return c.json({ error: 'Reservation or item not found.' }, 404);
+    }
+
+    const matchesDelete =
+      reservation.delete_token_hash && constantTimeEqualStr(incomingHash, reservation.delete_token_hash);
+    const matchesUpload = constantTimeEqualStr(incomingHash, reservation.token_hash);
+    if (!matchesDelete && !matchesUpload) {
+      return c.json({ error: 'Invalid delete or upload token.' }, 403);
+    }
+
+    // Delete any R2 object first, then mark reservation cancelled (so late-finish streams are rejected)
+    if (reservation.r2_key) {
+      await c.env.FILES.delete(reservation.r2_key);
+    }
+    await c.env.DB
+      .prepare("UPDATE upload_reservations SET status = 'cancelled', r2_key = NULL WHERE id = ?")
+      .bind(reservation.id)
+      .run();
+
+    return c.json({ ok: true, id: reservation.id, message: 'Reservation cancelled.' });
   });
 
   // 2b. Convert validated DOC/DOCX to PDF via headless LibreOffice microservice (when configured)
@@ -1140,6 +1380,25 @@ export function createPublicRoutes() {
     const homeUrl = c.env.FRONTEND_URL ?? '/';
 
     if (!row) {
+      const pending = await c.env.DB
+        .prepare('SELECT status, expires_at FROM upload_reservations WHERE id = ? COLLATE NOCASE')
+        .bind(rawId)
+        .first<{ status: string | null; expires_at: number }>();
+
+      if (pending && pending.status === 'reserved' && pending.expires_at > Date.now()) {
+        return c.html(
+          renderStatusHtml({
+            title: 'File Not Ready Yet',
+            heading: 'This file is still uploading',
+            message: 'The uploader is still finishing this upload. Please wait a moment and try again.',
+            appName,
+            homeUrl,
+          }),
+          404,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
       return c.html(
         renderStatusHtml({
           title: 'QR Link Not Found',

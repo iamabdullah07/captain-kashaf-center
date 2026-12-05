@@ -1560,4 +1560,206 @@ describe('Public API & Security Verification (Part D7)', () => {
     const afterDel = await app.request(`https://worker.local/F/${created.id}`, {}, env);
     expect(afterDel.status).toBe(410);
   });
+
+  it('supports pre-upload reserve, PUT /api/upload/:id, not-ready short link, token enforcement, DELETE cleanup, and expired reservation cleanup', async () => {
+    const app = createApp();
+    const env = createTestEnv();
+
+    // 1. Reserve validates size & type early
+    const oversized = await app.request(
+      'https://worker.local/api/upload/reserve',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: 'huge.pdf',
+          sizeBytes: 30 * 1024 * 1024,
+          category: 'document',
+        }),
+      },
+      env
+    );
+    expect(oversized.status).toBe(413);
+
+    const badExt = await app.request(
+      'https://worker.local/api/upload/reserve',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: 'evil.svg',
+          sizeBytes: 1024,
+          category: 'document',
+        }),
+      },
+      env
+    );
+    expect(badExt.status).toBe(400);
+
+    // 2. Valid reserve returns id, shortUrl, deleteToken, uploadToken
+    const res = await app.request(
+      'https://worker.local/api/upload/reserve',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: 'contract.pdf',
+          sizeBytes: PDF_BYTES.byteLength,
+          category: 'document',
+          mimeType: 'application/pdf',
+        }),
+      },
+      env
+    );
+    expect(res.status).toBe(201);
+    const reserved = (await res.json()) as {
+      id: string;
+      shortUrl: string;
+      deleteToken: string;
+      uploadToken: string;
+      expiresAt: number;
+    };
+    expect(reserved.id).toBeTruthy();
+    expect(reserved.shortUrl).toBe(`https://worker.local/f/${reserved.id}`);
+    expect(reserved.deleteToken).toBeTruthy();
+    expect(reserved.uploadToken).toBeTruthy();
+
+    // 3. Short link returns 404 (not ready yet) while reserved
+    const pendingRes = await app.request(`https://worker.local/f/${reserved.id}`, {}, env);
+    expect(pendingRes.status).toBe(404);
+    expect(await pendingRes.text()).toContain('still uploading');
+
+    // 4. Wrong uploadToken is rejected
+    const badPut = await app.request(
+      `https://worker.local/api/upload/${reserved.id}`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(PDF_BYTES.byteLength),
+          'X-File-Name': 'contract.pdf',
+          'X-File-Category': 'document',
+          'X-Upload-Token': 'wrong-token',
+        },
+        body: PDF_BYTES,
+      },
+      env
+    );
+    expect(badPut.status).toBe(403);
+
+    // 5. Valid PUT /api/upload/:id marks ready and serves PDF on short link
+    const okPut = await app.request(
+      `https://worker.local/api/upload/${reserved.id}`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(PDF_BYTES.byteLength),
+          'X-File-Name': 'contract.pdf',
+          'X-File-Category': 'document',
+          'X-Upload-Token': reserved.uploadToken,
+        },
+        body: PDF_BYTES,
+      },
+      env
+    );
+    expect(okPut.status).toBe(201);
+
+    const readyRes = await app.request(`https://worker.local/f/${reserved.id}`, {}, env);
+    expect(readyRes.status).toBe(200);
+    expect(readyRes.headers.get('Content-Type')).toBe('application/pdf');
+
+    // 6. Reused uploadToken is rejected
+    const reusePut = await app.request(
+      `https://worker.local/api/upload/${reserved.id}`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(PDF_BYTES.byteLength),
+          'X-File-Name': 'contract.pdf',
+          'X-File-Category': 'document',
+          'X-Upload-Token': reserved.uploadToken,
+        },
+        body: PDF_BYTES,
+      },
+      env
+    );
+    expect(reusePut.status).toBe(403);
+
+    // 7. DELETE /api/upload/:id removes R2 object and marks D1 row removed
+    const delDone = await app.request(
+      `https://worker.local/api/upload/${reserved.id}`,
+      {
+        method: 'DELETE',
+        headers: { 'X-Delete-Token': reserved.deleteToken },
+      },
+      env
+    );
+    expect(delDone.status).toBe(200);
+    expect(env.FILES.store.size).toBe(0);
+
+    // 8. Reserve then cancel before upload -> subsequent PUT is rejected
+    const res2 = await app.request(
+      'https://worker.local/api/upload/reserve',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: 'cancel.pdf',
+          sizeBytes: PDF_BYTES.byteLength,
+          category: 'document',
+        }),
+      },
+      env
+    );
+    expect(res2.status).toBe(201);
+    const reserved2 = (await res2.json()) as { id: string; deleteToken: string; uploadToken: string };
+
+    const cancelRes = await app.request(
+      `https://worker.local/api/upload/${reserved2.id}`,
+      {
+        method: 'DELETE',
+        headers: { 'X-Delete-Token': reserved2.deleteToken },
+      },
+      env
+    );
+    expect(cancelRes.status).toBe(200);
+
+    const latePut = await app.request(
+      `https://worker.local/api/upload/${reserved2.id}`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(PDF_BYTES.byteLength),
+          'X-File-Name': 'cancel.pdf',
+          'X-File-Category': 'document',
+          'X-Upload-Token': reserved2.uploadToken,
+        },
+        body: PDF_BYTES,
+      },
+      env
+    );
+    expect(latePut.status).toBe(403);
+    expect(env.FILES.store.size).toBe(0);
+
+    // 9. Expired reservation cleanup deletes R2 object first then D1 row
+    const { cleanupExpiredReservations } = await import('../src/services/cleanup');
+    await env.FILES.put('document/orphan-expired.pdf', PDF_BYTES);
+    await env.DB
+      .prepare(
+        `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at, status, r2_key)
+         VALUES ('EXPIRED1', 'hash', NULL, ?, NULL, 'reserved', 'document/orphan-expired.pdf')`
+      )
+      .bind(Date.now() - 1000)
+      .run();
+    const cleaned = await cleanupExpiredReservations(env, Date.now());
+    expect(cleaned).toBeGreaterThanOrEqual(1);
+    expect(env.FILES.store.has('document/orphan-expired.pdf')).toBe(false);
+    const gone = await env.DB
+      .prepare("SELECT 1 FROM upload_reservations WHERE id = 'EXPIRED1'")
+      .first();
+    expect(gone).toBeNull();
+  });
 });

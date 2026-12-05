@@ -459,3 +459,35 @@ export async function cleanupExpiredExtractionFiles(env: Env, now = Date.now()):
   await env.DB.batch(stmts);
   return rows.length;
 }
+
+/**
+ * Deletes expired or cancelled upload reservations: removes any partial/orphaned
+ * R2 objects first, then deletes the D1 rows.
+ */
+export async function cleanupExpiredReservations(env: Env, now = Date.now()): Promise<number> {
+  const stale = await env.DB
+    .prepare(
+      `SELECT id, r2_key
+       FROM upload_reservations
+       WHERE expires_at < ? OR status = 'cancelled'
+       LIMIT 100`
+    )
+    .bind(now)
+    .all<{ id: string; r2_key: string | null }>();
+
+  const rows = stale.results ?? [];
+  if (rows.length === 0) return 0;
+
+  const r2Keys = rows
+    .map((r) => r.r2_key)
+    .filter((k): k is string => typeof k === 'string' && k.length > 0);
+  if (r2Keys.length > 0) {
+    await env.FILES.delete(r2Keys).catch(() => {});
+  }
+
+  const stmts = rows.map((r) =>
+    env.DB.prepare('DELETE FROM upload_reservations WHERE id = ?').bind(r.id)
+  );
+  await env.DB.batch(stmts);
+  return rows.length;
+}

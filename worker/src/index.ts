@@ -6,6 +6,7 @@ import { createAdminRoutes, parseAllowedOrigins } from './routes/admin';
 import { createExtractRoutes } from './routes/extract';
 import {
   cleanupExpiredExtractionFiles,
+  cleanupExpiredReservations,
   maybeSendStorageAlert,
   runStorageCleanup,
 } from './services/cleanup';
@@ -87,6 +88,7 @@ export default {
     ctx.waitUntil(
       (async () => {
         await cleanupExpiredExtractionFiles(env, now);
+        await cleanupExpiredReservations(env, now);
         await runStorageCleanup({ env, trigger: 'daily', now });
         await maybeSendStorageAlert(env, now);
 
@@ -96,7 +98,6 @@ export default {
           env.DB.prepare('DELETE FROM admin_sessions WHERE expires_at < ?').bind(now),
           env.DB.prepare('DELETE FROM password_resets WHERE expires_at < ?').bind(now),
           env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(staleRateCutoff),
-          env.DB.prepare('DELETE FROM upload_reservations WHERE expires_at < ?').bind(now),
         ]);
       })()
     );

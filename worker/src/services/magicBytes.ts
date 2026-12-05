@@ -229,3 +229,51 @@ export function validateUploadedFileHeader(params: {
     },
   };
 }
+
+/**
+ * Validates declared filename, category, and size before a file upload starts
+ * (used by POST /api/upload/reserve so invalid requests fail fast without streaming).
+ */
+export function validateDeclaredFileMetadata(params: {
+  filename: string;
+  category: string;
+  sizeBytes: number;
+}): { ok: true; category: Exclude<ItemType, 'link'>; extension: string } | { ok: false; status: 400 | 413; error: string } {
+  const { filename, category, sizeBytes } = params;
+
+  if (category !== 'image' && category !== 'document' && category !== 'video') {
+    return { ok: false, status: 400, error: 'Category must be image, document, or video.' };
+  }
+
+  const limit = FILE_SIZE_LIMITS[category];
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    return { ok: false, status: 400, error: 'File appears to be empty.' };
+  }
+
+  if (sizeBytes > limit) {
+    const mb = Math.round(limit / (1024 * 1024));
+    return { ok: false, status: 413, error: `File exceeds the ${mb} MB maximum limit for ${category}s.` };
+  }
+
+  const ext = extractExtension(filename);
+  if (!ext) {
+    return { ok: false, status: 400, error: 'File must have a valid file extension.' };
+  }
+
+  if (ext === 'svg' || ext === 'html' || ext === 'htm' || ext === 'js' || ext === 'exe') {
+    return { ok: false, status: 400, error: `Files of type .${ext} are not allowed for security reasons.` };
+  }
+
+  const allowedSet =
+    category === 'image'
+      ? IMAGE_EXTENSIONS
+      : category === 'document'
+        ? DOC_EXTENSIONS
+        : VIDEO_EXTENSIONS;
+
+  if (!allowedSet.has(ext)) {
+    return { ok: false, status: 400, error: `Unsupported .${ext} file for ${category} uploads.` };
+  }
+
+  return { ok: true, category, extension: ext };
+}
