@@ -13,6 +13,7 @@ import {
 } from '../src/services/arabicNormalization';
 import {
   extractMrzDocumentNumber,
+  formatName,
   normalizeExtractedDocument,
   normalizeExtractedName,
   normalizeNationalityDemonym,
@@ -1105,7 +1106,10 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       original_script_nationality: 'جزيرة غير معروفة',
       confidence: 0.9,
     });
-    expect(unknownArabicNat.nationality).toBe('جزيرة غير معروفة');
+    expect(unknownArabicNat.nationality).not.toMatch(/[\u0600-\u06FF]/);
+    expect(unknownArabicNat.nationality.length).toBeGreaterThan(0);
+    expect(unknownArabicNat.originalScriptNationality).toBe('جزيرة غير معروفة');
+    expect(unknownArabicNat.autoTransliterated).toBe(true);
     expect(unknownArabicNat.unknownNationality).toBe(true);
     expect(unknownArabicNat.needsReview).toBe(true);
     expect(unknownArabicNat.warnings?.some((w) => w.includes('not in the country lookup table'))).toBe(true);
@@ -1241,5 +1245,97 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     expect(doc.name).toBe('MUHAMMAD ALI KHAN');
     expect(doc.idType).toBe('passport');
     expect(doc.needsReview).toBeUndefined();
+  });
+
+  it('Task 1 & 2: enforces GIVEN SURNAME order, MRZ trust, formatName, and 100% English Latin output across all document types', () => {
+    // formatName helper
+    expect(formatName('  abdul   faruk ', ' mondal ')).toBe('ABDUL FARUK MONDAL');
+    expect(formatName('MD AKASH', 'SARKER')).toBe('MD AKASH SARKER');
+
+    // 1. Indian passport (Surname MONDAL, Given ABDUL FARUK -> "ABDUL FARUK MONDAL"), even if labelled fields were swapped vs MRZ
+    const indianPassport = normalizeExtractedDocument({
+      name: 'MONDAL ABDUL FARUK',
+      given_name: 'MONDAL',
+      surname: 'ABDUL FARUK',
+      name_source: 'labelled',
+      mrz_line1: 'P<INDMONDAL<<ABDUL<FARUK<<<<<<<<<<<<<<<<<<<<',
+      passport_number: 'V6291767',
+      nationality: 'INDIAN',
+    });
+    expect(indianPassport.name).toBe('ABDUL FARUK MONDAL');
+    expect(indianPassport.idNumber).toBe('V6291767');
+    expect(indianPassport.nationality).toBe('INDIAN');
+    expect(indianPassport.nameOrderUnverified).toBeUndefined();
+
+    // 2. Bangladeshi passport with Bangla nationality fallback
+    const bdPassport = normalizeExtractedDocument({
+      name: 'SARKER MD AKASH',
+      given_name: 'MD AKASH',
+      surname: 'SARKER',
+      name_source: 'mrz',
+      mrz_line1: 'P<BGDSARKER<<MD<AKASH<<<<<<<<<<<<<<<<<<<<<<<',
+      passport_number: '2584413195',
+      nationality: 'বাংলাদেশ',
+    });
+    expect(bdPassport.name).toBe('MD AKASH SARKER');
+    expect(bdPassport.nationality).toBe('Bangladeshi');
+
+    // 3. Saudi Iqama in Arabic -> 100% English Latin output + ASCII digits
+    const saudiIqama = normalizeExtractedDocument({
+      is_arabic_document: true,
+      name: 'محمد علي',
+      original_script_name: 'محمد علي',
+      iqama_number: '٢٤٥٦٧٨٩٠١٢',
+      nationality: 'بنغلاديش',
+      original_script_nationality: 'بنغلاديش',
+    });
+    expect(saudiIqama.name).toBe('Muhammad Ali');
+    expect(saudiIqama.idNumber).toBe('2456789012');
+    expect(saudiIqama.nationality).toBe('Bangladesh');
+    expect(saudiIqama.autoTransliterated).toBe(true);
+
+    // 4. Pakistani CNIC in Urdu -> 100% English Latin + ASCII digits
+    const pakCnic = normalizeExtractedDocument({
+      name: 'احمد خان',
+      national_id_number: '۳۵۲۰۲-۱۲۳۴۵۶۷-۱',
+      nationality: 'پاکستانی',
+    });
+    expect(pakCnic.name).toBe('Ahmad Khan');
+    expect(pakCnic.idNumber).toBe('35202-1234567-1');
+    expect(pakCnic.nationality).toBe('Pakistani');
+
+    // 5. Afghan ID & 6. Yemeni ID
+    const afghanId = normalizeExtractedDocument({
+      name: 'MUHAMMAD ALI ALI SHAFA',
+      name_source: 'inferred',
+      national_id_number: '2289238814',
+      nationality: 'افغانستان',
+    });
+    expect(afghanId.name).toBe('MUHAMMAD ALI ALI SHAFA');
+    expect(afghanId.nameOrderUnverified).toBe(true);
+    expect(afghanId.nationality).toBe('Afghanistan');
+
+    const yemeniId = normalizeExtractedDocument({
+      name: 'MOHAMMED ALI MOHAMMED GRBAHI',
+      given_name: 'MOHAMMED ALI',
+      surname: 'MOHAMMED GRBAHI',
+      name_source: 'labelled',
+      national_id_number: '2364789384',
+      nationality: 'اليمن',
+    });
+    expect(yemeniId.name).toBe('MOHAMMED ALI MOHAMMED GRBAHI');
+    expect(yemeniId.nameOrderUnverified).toBeUndefined();
+    expect(yemeniId.nationality).toBe('Yemen');
+
+    // Bengali digits in ID number normalized to 0-9
+    const bdDigits = normalizeExtractedDocument({
+      name: 'RAHIM UDDIN',
+      name_source: 'labelled',
+      given_name: 'RAHIM',
+      surname: 'UDDIN',
+      national_id_number: '১২৩৪৫৬৭৮৯০',
+      nationality: 'Bangladeshi',
+    });
+    expect(bdDigits.idNumber).toBe('1234567890');
   });
 });

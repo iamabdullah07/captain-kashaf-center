@@ -5,6 +5,10 @@ import {
 } from '../config/geminiModels';
 import type { Env } from '../types';
 import {
+  containsNonLatinScript,
+  normalizeEasternArabicDigits,
+} from './arabicNormalization';
+import {
   normalizeExtractedDocument,
   type NormalizedExtractedDoc,
   type RawGeminiExtractedDoc,
@@ -58,15 +62,22 @@ const EXTRACTION_DOC_ITEM_SCHEMA = {
     },
     name: {
       type: 'string',
-      description: 'Holder full name printed in English/Latin ordered as Given Name(s) first and Surname last (e.g. "Muhammad Ali Khan", NEVER "Khan Muhammad Ali" or "Khan, Muhammad Ali"); empty string if Arabic-only or unclear.',
+      pattern: "^[A-Za-z0-9 ,.'-]*$",
+      description: 'Holder full name in English Latin letters (A-Z) ONLY, ordered as Given Name(s) first and Surname last (e.g. "ABDUL FARUK MONDAL", NEVER "MONDAL ABDUL FARUK"); empty string if unclear.',
     },
     given_name: {
       type: 'string',
-      description: 'Holder given/first name(s) in English/Latin if printed separately on the document (e.g. "Given Name(s)" field on a passport); empty string if not separate or unclear.',
+      pattern: "^[A-Za-z0-9 ,.'-]*$",
+      description: 'Holder given/first name(s) in English Latin letters (A-Z) ONLY, mapped strictly by field label (Given Name(s) / الاسم / নাম), never by visual position; empty string if not separate or unclear.',
     },
     surname: {
       type: 'string',
-      description: 'Holder surname/family/last name in English/Latin if printed separately on the document (e.g. "Surname" field on a passport); empty string if not separate or unclear.',
+      pattern: "^[A-Za-z0-9 ,.'-]*$",
+      description: 'Holder surname/family/last name in English Latin letters (A-Z) ONLY, mapped strictly by field label (Surname / اللقب / পদবি), never by visual position; empty string if not separate or unclear.',
+    },
+    name_source: {
+      type: 'string',
+      description: 'Must be one of "labelled", "mrz", or "inferred". Use "labelled" when explicit Given Name / Surname labels exist; "mrz" when read from passport MRZ; "inferred" when only a single unlabelled full-name string is printed.',
     },
     original_script_name: {
       type: 'string',
@@ -102,7 +113,8 @@ const EXTRACTION_DOC_ITEM_SCHEMA = {
     },
     nationality: {
       type: 'string',
-      description: 'Nationality / country printed in English if present (do NOT translate Arabic into English guesses); empty string if Arabic-only or unclear.',
+      pattern: "^[A-Za-z0-9 ,.'()-]*$",
+      description: 'Nationality in English Latin letters only (e.g. Saudi, Indian, Bangladeshi, Yemeni, Afghan). Copy English/Latin text if printed, otherwise transliterate/translate to English.',
     },
     original_script_nationality: {
       type: 'string',
@@ -146,11 +158,10 @@ const EXTRACTION_RESPONSE_JSON_SCHEMA = {
 
 const EXTRACTION_RULES = [
   '1. READ ACCURATELY WITHOUT GUESSING: Transcribe every visible character accurately. NEVER guess, hallucinate, or invent unclear or obscured characters. If any value (name, ID number, nationality) is blurry, cut off, or unclear, return empty string "" for that field and add "name", "id_number", or "nationality" to unclear_fields.',
-  '2. ARABIC DOCUMENTS (SUCH AS SAUDI IQAMA CARDS): Read all Arabic values accurately in their original Arabic script: put the exact Arabic holder name in original_script_name and the exact Arabic nationality (الجنسية / البلد) in original_script_nationality. If an English name is also clearly printed on the card, transcribe that printed English name verbatim in name; if NO English name is printed on the card, leave name as "" (do NOT invent an English spelling — backend transliteration handles it). Similarly for Arabic nationality, do NOT translate or guess an English country/demonym — leave nationality as "" unless English nationality text is printed verbatim on the card.',
-  '3. NON-ARABIC DOCUMENTS: When the document has no Arabic script, transcribe Name, Document Number, and Nationality verbatim as printed (e.g. "PAKISTAN", "Pakistani", "USA", "UNITED STATES OF AMERICA", "Bangladesh", "Bangladeshi") without translating or normalizing.',
-  '4. HOLDER NAME & GIVEN-NAME-FIRST ORDER: Extract ONLY the person/holder name (Name, Full Name, Given Name, Surname, الاسم, الإسم, اسم المقيم, اسم العامل). Always output the full name with Given Name(s) FIRST and Surname LAST ("<Given Name(s)> <Surname>"), even when the document prints Surname above Given Name(s), uses "Surname, Given Name", or encodes "SURNAME<<GIVEN<NAMES" in passport MRZ. When separate Given Name and Surname fields appear, also populate given_name and surname, and combine them into name as "<given_name> <surname>". Never pick sponsor/employer (الكفيل, صاحب العمل, Sponsor, Employer), profession (المهنة), religion (الديانة, مسلم, الإسلام), city (الرياض, جدة, الدمام), or document headers (المملكة العربية السعودية, Kingdom of Saudi Arabia, وزارة الداخلية).',
-  '5. ID NUMBERS, DIGITS & PASSPORT MRZ CROSS-CHECK: Place each printed ID number in its matching field (Passport -> passport_number; Iqama/Resident ID -> iqama_number; National ID/CNIC/Emirates ID -> national_id_number; Visa -> visa_number), never confusing dates (تاريخ الميلاد, تاريخ الانتهاء, تاريخ الإصدار) with ID numbers. Whether digits are printed in Eastern Arabic (٠١٢٣٤٥٦٧٨٩) or Western ASCII (0123456789), keep exact left-to-right digit order and full length (including leading zeros) and convert Eastern Arabic digits to 0-9 when transcribing numbers/dates. For passports ONLY, if two clear ICAO MRZ lines are printed and individually legible, transcribe mrz_line1, mrz_line2, and mrz_document_number verbatim from this image without altering the printed ID; for Iqama/ID cards or whenever no clear MRZ is visible in this image, leave mrz_line1, mrz_line2, and mrz_document_number blank ("").',
-  '6. TABLES & SPREADSHEETS: If the input is a spreadsheet, CSV, or Word table with multiple rows of people, return one entry per person row (skipping header/title rows).',
+  '2. 100% ENGLISH LATIN OUTPUT ALWAYS: Return ALL values (name, given_name, surname, nationality, ID numbers) in English using Latin letters only (A-Z) and ASCII digits (0-9). If the document has an English/Latin version of the field (very common on passports, Iqama, national IDs, and in the MRZ), COPY that exactly instead of translating. Only if no Latin version exists, transliterate from the native script. Never return Arabic, Urdu, Bangla, Hindi, or any non-Latin characters in name, given_name, surname, or nationality. Nationality must be the English country adjective or country name (e.g. Saudi, Indian, Bangladeshi, Yemeni, Afghan). If original native script is also printed, you may record it ONLY in original_script_name / original_script_nationality.',
+  '3. HOLDER NAME & GIVEN-NAME-FIRST ORDER: Extract ONLY the person/holder name. Always map given_name and surname strictly by field LABELS (Surname / Given Name(s) / الاسم / اللقب / নাম / পদবি), NEVER by visual position (top/bottom). Always output name with Given Name(s) FIRST and Surname LAST ("<Given Name(s)> <Surname>"), e.g. Surname: MONDAL, Given Name(s): ABDUL FARUK -> "ABDUL FARUK MONDAL". On passports with MRZ (SURNAME<<GIVEN<NAMES), the part before "<<" is ALWAYS surname and after "<<" is ALWAYS given name(s). Set name_source to "labelled", "mrz", or "inferred" (when only a single unlabelled full-name string exists). Never pick sponsor/employer (الكفيل, صاحب العمل, Sponsor, Employer), profession (المهنة), religion (الديانة, مسلم, الإسلام), city (الرياض, جدة, الدمام), or document headers.',
+  '4. ID NUMBERS, DIGITS & PASSPORT MRZ CROSS-CHECK: Place each printed ID number in its matching field (Passport -> passport_number; Iqama/Resident ID -> iqama_number; National ID/CNIC/Emirates ID -> national_id_number; Visa -> visa_number), never confusing dates (تاريخ الميلاد, تاريخ الانتهاء, تاريخ الإصدار) with ID numbers. Convert all Eastern Arabic / Persian / Bengali digits (٠١٢٣٤٥٦٧٨٩, ۰۱۲۳۴۵۶۷۸۹, ০১২৩৪৫৬৭৮৯) to ASCII 0-9 keeping exact left-to-right digit order and full length (including leading zeros). For passports ONLY, if two clear ICAO MRZ lines are printed and individually legible, transcribe mrz_line1, mrz_line2, and mrz_document_number verbatim from this image; for Iqama/ID cards or whenever no clear MRZ is visible, leave mrz_line1, mrz_line2, and mrz_document_number blank ("").',
+  '5. TABLES & SPREADSHEETS: If the input is a spreadsheet, CSV, or Word table with multiple rows of people, return one entry per person row (skipping header/title rows).',
 ];
 
 const EXTRACTION_PROMPT = [
@@ -748,6 +759,40 @@ export async function extractDocumentWithGemini(params: {
       cachedInlineBase64 = encodeUint8ToBase64(await loadBytes());
     }
 
+    const buildMediaPart = async (activeKey: PooledGeminiKey): Promise<Record<string, unknown>> => {
+      if (isPlainText) {
+        return { text: `DOCUMENT CONTENT (${displayName}):\n${cachedPlainText ?? ''}` };
+      }
+      if (useInline) {
+        return {
+          inlineData: {
+            mimeType,
+            data: cachedInlineBase64,
+          },
+        };
+      }
+      let uploaded = uploadedFilesByKeyHash.get(activeKey.keyHash);
+      if (!uploaded) {
+        const stream = await openStream();
+        const res = await uploadToGeminiFilesApi({
+          apiKey: activeKey.apiKey,
+          mimeType,
+          displayName,
+          sizeBytes,
+          streamOrBytes: stream,
+          fetchImpl,
+        });
+        uploaded = { apiKey: activeKey.apiKey, ...res };
+        uploadedFilesByKeyHash.set(activeKey.keyHash, uploaded);
+      }
+      return {
+        fileData: {
+          mimeType,
+          fileUri: uploaded.fileUri,
+        },
+      };
+    };
+
     const outcome = await runGeminiStructuredGeneration<RawGeminiExtractedDoc[]>({
       env,
       requestedModel,
@@ -756,51 +801,79 @@ export async function extractDocumentWithGemini(params: {
       fetchImpl,
       sleepImpl,
       responseJsonSchema: EXTRACTION_RESPONSE_JSON_SCHEMA,
-      buildParts: async (activeKey) => {
-        let mediaPart: Record<string, unknown>;
-        if (isPlainText) {
-          mediaPart = { text: `DOCUMENT CONTENT (${displayName}):\n${cachedPlainText ?? ''}` };
-        } else if (useInline) {
-          mediaPart = {
-            inlineData: {
-              mimeType,
-              data: cachedInlineBase64,
-            },
-          };
-        } else {
-          let uploaded = uploadedFilesByKeyHash.get(activeKey.keyHash);
-          if (!uploaded) {
-            const stream = await openStream();
-            const res = await uploadToGeminiFilesApi({
-              apiKey: activeKey.apiKey,
-              mimeType,
-              displayName,
-              sizeBytes,
-              streamOrBytes: stream,
-              fetchImpl,
-            });
-            uploaded = { apiKey: activeKey.apiKey, ...res };
-            uploadedFilesByKeyHash.set(activeKey.keyHash, uploaded);
-          }
-          mediaPart = {
-            fileData: {
-              mimeType,
-              fileUri: uploaded.fileUri,
-            },
-          };
-        }
-        return [{ text: EXTRACTION_PROMPT }, mediaPart];
-      },
+      buildParts: async (activeKey) => [{ text: EXTRACTION_PROMPT }, await buildMediaPart(activeKey)],
       parseTextResponse: parseGeminiDocumentsJson,
     });
+
+    // Layer 3 validation: if any output field (name, given_name, surname, nationality, ID)
+    // contains non-Latin script characters, retry ONCE with a focused Latin-conversion prompt.
+    const nonLatinValues: string[] = [];
+    for (const doc of outcome.parsed) {
+      for (const field of [
+        doc.name,
+        doc.given_name,
+        doc.surname,
+        doc.nationality,
+        doc.passport_number,
+        doc.iqama_number,
+        doc.national_id_number,
+        doc.visa_number,
+      ]) {
+        if (typeof field === 'string' && containsNonLatinScript(field)) {
+          nonLatinValues.push(field.trim());
+        }
+      }
+    }
+
+    let finalDocs = outcome.parsed;
+    let totalTokenUsage = outcome.tokenUsage;
+    let totalDurationMs = outcome.durationMs;
+    const allAttempts = [...outcome.attempts];
+
+    if (nonLatinValues.length > 0) {
+      const retryPrompt = [
+        EXTRACTION_PROMPT,
+        '',
+        `CRITICAL CORRECTION: Your previous output contained non-Latin characters: ${JSON.stringify(
+          nonLatinValues.slice(0, 6)
+        )}.`,
+        'Convert this to English Latin letters (A-Z) and ASCII digits (0-9) only, copying the document\'s MRZ/English line verbatim if present. Never return Arabic, Urdu, Bangla, or Hindi characters in name, given_name, surname, nationality, or ID numbers.',
+      ].join('\n');
+
+      try {
+        const retryOutcome = await runGeminiStructuredGeneration<RawGeminiExtractedDoc[]>({
+          env,
+          requestedModel: outcome.modelUsed,
+          allowFallback: false,
+          excludeModels,
+          fetchImpl,
+          sleepImpl,
+          responseJsonSchema: EXTRACTION_RESPONSE_JSON_SCHEMA,
+          buildParts: async (activeKey) => [{ text: retryPrompt }, await buildMediaPart(activeKey)],
+          parseTextResponse: parseGeminiDocumentsJson,
+        });
+        if (retryOutcome.parsed.length > 0) {
+          finalDocs = retryOutcome.parsed;
+        }
+        totalTokenUsage = {
+          promptTokens: totalTokenUsage.promptTokens + retryOutcome.tokenUsage.promptTokens,
+          outputTokens: totalTokenUsage.outputTokens + retryOutcome.tokenUsage.outputTokens,
+          totalTokens: totalTokenUsage.totalTokens + retryOutcome.tokenUsage.totalTokens,
+        };
+        totalDurationMs += retryOutcome.durationMs;
+        allAttempts.push(...retryOutcome.attempts);
+      } catch {
+        // If retry fails, fall through to code-level transliteration in normalizeExtractedDocument
+      }
+    }
 
     return {
       modelUsed: outcome.modelUsed,
       keyHashUsed: outcome.keyHashUsed,
-      tokenUsage: outcome.tokenUsage,
-      durationMs: outcome.durationMs,
-      documents: normalizeDocumentsOrEmpty(outcome.parsed),
-      attempts: outcome.attempts,
+      tokenUsage: totalTokenUsage,
+      durationMs: totalDurationMs,
+      documents: normalizeDocumentsOrEmpty(finalDocs),
+      attempts: allAttempts,
     };
   } finally {
     await Promise.all(

@@ -1,10 +1,20 @@
 const ARABIC_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const NON_LATIN_SCRIPT_RE =
+  /[\u0370-\u03FF\u0400-\u04FF\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u0900-\u097F\u0980-\u09FF\u0A00-\u0D7F\u0D80-\u109F\u1200-\u137F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
-const EASTERN_ARABIC_DIGITS_RE = /[\u0660-\u0669\u06F0-\u06F9]/;
+const EASTERN_ARABIC_DIGITS_RE = /[\u0660-\u0669\u06F0-\u06F9\u09E6-\u09EF\u0966-\u096F]/;
 const BIDI_CONTROL_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 
 export function containsArabicScript(value: string): boolean {
   return ARABIC_SCRIPT_RE.test(value);
+}
+
+export function containsNonLatinScript(value: string): boolean {
+  return NON_LATIN_SCRIPT_RE.test(value);
+}
+
+export function stripLatinDiacritics(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC');
 }
 
 export function containsEasternArabicDigits(value: string): boolean {
@@ -16,12 +26,14 @@ export function stripBidiControlChars(value: string): string {
 }
 
 /**
- * Converts Eastern Arabic (٠-٩) and Persian/Urdu (۰-۹) digits into ASCII 0-9.
+ * Converts Eastern Arabic (٠-٩), Persian/Urdu (۰-۹), Bengali (০-৯), and Devanagari (०-९) digits into ASCII 0-9.
  */
 export function normalizeEasternArabicDigits(input: string): string {
   return input
     .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
-    .replace(/[\u06F0-\u06F9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+    .replace(/[\u06F0-\u06F9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+    .replace(/[\u09E6-\u09EF]/g, (ch) => String(ch.charCodeAt(0) - 0x09e6))
+    .replace(/[\u0966-\u096F]/g, (ch) => String(ch.charCodeAt(0) - 0x0966));
 }
 
 function extractDigitSequence(value: string): number[] {
@@ -34,6 +46,10 @@ function extractDigitSequence(value: string): number[] {
       digits.push(code - 0x0660);
     } else if (code >= 0x06f0 && code <= 0x06f9) {
       digits.push(code - 0x06f0);
+    } else if (code >= 0x09e6 && code <= 0x09ef) {
+      digits.push(code - 0x09e6);
+    } else if (code >= 0x0966 && code <= 0x096f) {
+      digits.push(code - 0x0966);
     }
   }
   return digits;
@@ -68,10 +84,13 @@ export function verifyDigitConversionIntegrity(
   }
 
   for (let i = 0; i < cleanOriginal.length; i++) {
+    const code = cleanOriginal.charCodeAt(i);
     const origIsDigit =
-      (cleanOriginal.charCodeAt(i) >= 0x30 && cleanOriginal.charCodeAt(i) <= 0x39) ||
-      (cleanOriginal.charCodeAt(i) >= 0x0660 && cleanOriginal.charCodeAt(i) <= 0x0669) ||
-      (cleanOriginal.charCodeAt(i) >= 0x06f0 && cleanOriginal.charCodeAt(i) <= 0x06f9);
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x0660 && code <= 0x0669) ||
+      (code >= 0x06f0 && code <= 0x06f9) ||
+      (code >= 0x09e6 && code <= 0x09ef) ||
+      (code >= 0x0966 && code <= 0x096f);
     const convIsDigit = converted.charCodeAt(i) >= 0x30 && converted.charCodeAt(i) <= 0x39;
     if (origIsDigit !== convIsDigit) {
       return { ok: false, reason: `Character position ${i} altered during conversion` };
@@ -2037,4 +2056,109 @@ export function transliterateArabicNameToLatin(raw: string): string | null {
     return null;
   }
   return joined;
+}
+
+const NON_LATIN_COUNTRY_MAP: Record<string, string> = {
+  // Bengali
+  'বাংলাদেশ': 'Bangladeshi',
+  'বাংলাদেশী': 'Bangladeshi',
+  'বাংলাদেশি': 'Bangladeshi',
+  'ভারত': 'Indian',
+  'ভারতীয়': 'Indian',
+  'ভারতীয়': 'Indian',
+  'পাকিস্তান': 'Pakistani',
+  'পাকিস্তানী': 'Pakistani',
+  'সৌদি আরব': 'Saudi',
+  'আফগানিস্তান': 'Afghan',
+  'ইয়েমেন': 'Yemeni',
+  'ইয়েমেন': 'Yemeni',
+  'নেপাল': 'Nepalese',
+  'মিশর': 'Egyptian',
+  'ইন্দোনেশিয়া': 'Indonesian',
+  'ফিলিপাইন': 'Filipino',
+  'শ্রীলঙ্কা': 'Sri Lankan',
+  // Hindi / Devanagari
+  'भारत': 'Indian',
+  'भारतीय': 'Indian',
+  'बांग्लादेश': 'Bangladeshi',
+  'पाकिस्तान': 'Pakistani',
+  'नेपाल': 'Nepalese',
+  'अफ़ग़ानिस्तान': 'Afghan',
+  'अफगानिस्तान': 'Afghan',
+  'यमन': 'Yemeni',
+  'सऊदी अरब': 'Saudi',
+  // Urdu / Persian variants not in Arabic table
+  'بھارت': 'Indian',
+  'ہندوستان': 'Indian',
+  'بنگلہ دیش': 'Bangladeshi',
+  'سعودی عرب': 'Saudi',
+  'پاکستانی': 'Pakistani',
+  'یمنی': 'Yemeni',
+};
+
+export function lookupNonLatinCountryName(raw: string): string | null {
+  const cleaned = stripBidiControlChars(raw).replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  if (Object.hasOwn(NON_LATIN_COUNTRY_MAP, cleaned)) {
+    return NON_LATIN_COUNTRY_MAP[cleaned];
+  }
+  const arLookup = lookupArabicCountryName(cleaned);
+  if (arLookup.matched) {
+    return arLookup.country;
+  }
+  return null;
+}
+
+const BENGALI_CHAR_MAP: Record<string, string> = {
+  'অ': 'o', 'আ': 'a', 'ই': 'i', 'ঈ': 'i', 'উ': 'u', 'ঊ': 'u', 'ঋ': 'ri',
+  'এ': 'e', 'ঐ': 'oi', 'ও': 'o', 'ঔ': 'ou',
+  'া': 'a', 'ি': 'i', 'ী': 'i', 'ু': 'u', 'ূ': 'u', 'ৃ': 'ri',
+  'ে': 'e', 'ৈ': 'oi', 'ো': 'o', 'ৌ': 'ou', 'ং': 'ng', 'ঃ': 'h', 'ঁ': 'n', '্': '',
+  'ক': 'k', 'খ': 'kh', 'গ': 'g', 'ঘ': 'gh', 'ঙ': 'ng',
+  'চ': 'ch', 'ছ': 'chh', 'জ': 'j', 'ঝ': 'jh', 'ঞ': 'n',
+  'ট': 't', 'ঠ': 'th', 'ড': 'd', 'ঢ': 'dh', 'ণ': 'n',
+  'ত': 't', 'থ': 'th', 'দ': 'd', 'ধ': 'dh', 'ন': 'n',
+  'প': 'p', 'ফ': 'f', 'ব': 'b', 'ভ': 'bh', 'ম': 'm',
+  'য': 'j', 'র': 'r', 'ল': 'l', 'শ': 'sh', 'ষ': 'sh', 'স': 's', 'হ': 'h',
+  'ড়': 'r', 'ঢ়': 'rh', 'য়': 'y', 'ড়': 'r', 'ঢ়': 'rh', 'য়': 'y', 'ৎ': 't',
+};
+
+const DEVANAGARI_CHAR_MAP: Record<string, string> = {
+  'अ': 'a', 'आ': 'a', 'इ': 'i', 'ई': 'i', 'उ': 'u', 'ऊ': 'u', 'ऋ': 'ri',
+  'ए': 'e', 'ऐ': 'ai', 'ओ': 'o', 'औ': 'au',
+  'ा': 'a', 'ि': 'i', 'ी': 'i', 'ु': 'u', 'ू': 'u', 'ृ': 'ri',
+  'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 'ं': 'n', 'ः': 'h', 'ँ': 'n', '्': '',
+  'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'ng',
+  'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh', 'ञ': 'n',
+  'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n',
+  'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n',
+  'प': 'p', 'फ': 'ph', 'ब': 'b', 'भ': 'bh', 'म': 'm',
+  'य': 'y', 'र': 'r', 'ल': 'l', 'व': 'v', 'श': 'sh', 'ष': 'sh', 'स': 's', 'ह': 'h',
+};
+
+/**
+ * Last-resort code transliteration to guarantee zero non-Latin characters remain in output.
+ */
+export function transliterateNonLatinToLatinFallback(raw: string): string {
+  const bounded = stripBidiControlChars(raw).slice(0, 512).trim();
+  if (!bounded) return '';
+  if (containsArabicScript(bounded)) {
+    const ar = transliterateArabicNameToLatin(bounded);
+    if (ar) return stripLatinDiacritics(ar);
+  }
+  let out = '';
+  for (const ch of bounded) {
+    if (Object.hasOwn(BENGALI_CHAR_MAP, ch)) {
+      out += BENGALI_CHAR_MAP[ch];
+    } else if (Object.hasOwn(DEVANAGARI_CHAR_MAP, ch)) {
+      out += DEVANAGARI_CHAR_MAP[ch];
+    } else if (Object.hasOwn(ARABIC_CHAR_TO_LATIN, ch)) {
+      out += ARABIC_CHAR_TO_LATIN[ch];
+    } else if (!NON_LATIN_SCRIPT_RE.test(ch)) {
+      out += ch;
+    }
+  }
+  return stripLatinDiacritics(normalizeEasternArabicDigits(out))
+    .replace(/\s+/g, ' ')
+    .trim();
 }

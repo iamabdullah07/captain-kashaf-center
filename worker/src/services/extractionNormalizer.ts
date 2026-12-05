@@ -1,15 +1,19 @@
 import {
   containsArabicScript,
   containsEasternArabicDigits,
+  containsNonLatinScript,
   convertEasternArabicDigitsChecked,
   LATIN_NAME_BOILERPLATE,
   LATIN_NON_NATIONALITY_DISTRACTORS,
   lookupArabicCountryName,
   lookupEnglishCountryName,
+  lookupNonLatinCountryName,
   normalizeArabicKey,
   normalizeEasternArabicDigits,
   stripBidiControlChars,
+  stripLatinDiacritics,
   transliterateArabicNameToLatin,
+  transliterateNonLatinToLatinFallback,
   ARABIC_NAME_BOILERPLATE,
 } from './arabicNormalization';
 
@@ -21,6 +25,7 @@ export interface RawGeminiExtractedDoc {
   name?: string | null;
   given_name?: string | null;
   surname?: string | null;
+  name_source?: 'labelled' | 'mrz' | 'inferred' | string | null;
   original_script_name?: string | null;
   arabic_name?: string | null;
   passport_number?: string | null;
@@ -55,6 +60,8 @@ export interface NormalizedExtractedDoc {
   dates?: string[];
   mrzMismatch?: boolean;
   mrzDocumentNumber?: string;
+  nameOrderUnverified?: boolean;
+  autoTransliterated?: boolean;
   needsReview?: boolean;
   unclearFields?: string[];
   unknownNationality?: boolean;
@@ -224,6 +231,115 @@ function parseMrzLine1NameParts(rawLine1: string | null | undefined): {
 }
 
 /**
+ * Always returns "GIVEN SURNAME", uppercase, trimmed, single spaces.
+ */
+export function formatName(
+  givenName: string | null | undefined,
+  surname: string | null | undefined
+): string {
+  const g = stripLatinDiacritics(cleanWhitespaceOnly(givenName, 256))
+    .replace(/,/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const s = stripLatinDiacritics(cleanWhitespaceOnly(surname, 256))
+    .replace(/,/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return [g, s].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+function mrzTokensMatchPrinted(mrzTokens: string[], printedTokens: string[]): boolean {
+  if (mrzTokens.length === 0 || printedTokens.length === 0) return false;
+  const mrzJoined = mrzTokens.join('').toUpperCase();
+  const printedJoined = printedTokens.join('').toUpperCase();
+  return printedJoined.startsWith(mrzJoined) || mrzJoined.startsWith(printedJoined);
+}
+
+export function resolveGivenFirstNameOrderWithMeta(params: {
+  rawName: string;
+  givenName?: string | null;
+  surname?: string | null;
+  mrzLine1?: string | null;
+  nameSource?: string | null;
+}): { name: string; nameOrderUnverified: boolean } {
+  const cleanName = stripLatinDiacritics(normalizeExtractedName(params.rawName));
+  const cleanGiven = stripLatinDiacritics(normalizeExtractedName(params.givenName));
+  const cleanSurname = stripLatinDiacritics(normalizeExtractedName(params.surname));
+
+  const latinGiven = cleanGiven && !containsNonLatinScript(cleanGiven) ? cleanGiven : '';
+  const latinSurname = cleanSurname && !containsNonLatinScript(cleanSurname) ? cleanSurname : '';
+
+  // 1. Passport MRZ line 1 (SURNAME<<GIVEN<NAMES) is authoritative.
+  // If labelled fields disagree with MRZ (e.g. swapped), trust MRZ.
+  const mrzParts = parseMrzLine1NameParts(params.mrzLine1);
+  if (mrzParts) {
+    const mrzGiven = mrzParts.givenTokens.join(' ');
+    const mrzSurname = mrzParts.surnameTokens.join(' ');
+    if (latinGiven && latinSurname) {
+      const givenTokens = tokenizeNameWords(latinGiven);
+      const surnameTokens = tokenizeNameWords(latinSurname);
+      const agreesWithMrz =
+        mrzTokensMatchPrinted(mrzParts.surnameTokens, surnameTokens) &&
+        mrzTokensMatchPrinted(mrzParts.givenTokens, givenTokens);
+      if (agreesWithMrz) {
+        return {
+          name: `${latinGiven} ${latinSurname}`.replace(/\s+/g, ' ').trim(),
+          nameOrderUnverified: false,
+        };
+      }
+      // Disagrees with MRZ -> trust MRZ
+      return { name: formatName(mrzGiven, mrzSurname), nameOrderUnverified: false };
+    }
+    const nameTokens = tokenizeNameWords(cleanName);
+    const reversedOrder = [...mrzParts.surnameTokens, ...mrzParts.givenTokens];
+    if (cleanName && tokensEqualIgnoreCase(nameTokens, reversedOrder)) {
+      const surnameLen = mrzParts.surnameTokens.length;
+      const reordered = [...nameTokens.slice(surnameLen), ...nameTokens.slice(0, surnameLen)];
+      return { name: reordered.join(' '), nameOrderUnverified: false };
+    }
+    if (cleanName && tokensEqualIgnoreCase(nameTokens, [...mrzParts.givenTokens, ...mrzParts.surnameTokens])) {
+      return { name: cleanName.replace(/,/g, ' ').replace(/\s+/g, ' ').trim(), nameOrderUnverified: false };
+    }
+    return { name: formatName(mrzGiven, mrzSurname), nameOrderUnverified: false };
+  }
+
+  // 2. Separate labelled given_name and surname -> always "<Given> <Surname>"
+  if (latinGiven && latinSurname) {
+    if (tokensEqualIgnoreCase([latinGiven], [latinSurname])) {
+      return {
+        name: cleanName || latinGiven,
+        nameOrderUnverified: false,
+      };
+    }
+    return {
+      name: `${latinGiven} ${latinSurname}`.replace(/\s+/g, ' ').trim(),
+      nameOrderUnverified: false,
+    };
+  }
+
+  if (!cleanName) {
+    return { name: latinGiven || latinSurname || '', nameOrderUnverified: false };
+  }
+
+  // 3. Handle explicit "SURNAME, GIVEN NAME" comma format (excluding generational suffixes like ", Jr.")
+  const commaParts = cleanName.split(',').map((p) => p.trim()).filter(Boolean);
+  if (commaParts.length === 2) {
+    const [firstPart, secondPart] = commaParts;
+    if (!GENERATIONAL_NAME_SUFFIXES.has(secondPart.toUpperCase())) {
+      return {
+        name: `${secondPart} ${firstPart}`.replace(/\s+/g, ' ').trim(),
+        nameOrderUnverified: false,
+      };
+    }
+  }
+
+  // 4. Single unlabelled full-name string with no MRZ: keep as printed, don't guess-split
+  const sourceLower = (params.nameSource ?? '').trim().toLowerCase();
+  const isUnverified = sourceLower === 'inferred' || sourceLower === '';
+  return { name: cleanName, nameOrderUnverified: isUnverified };
+}
+
+/**
  * Ensures an extracted Latin/English holder name is ordered as `<Given Name(s)> <Surname>`
  * rather than `<Surname> <Given Name(s)>` or `<Surname>, <Given Name(s)>`.
  */
@@ -233,52 +349,7 @@ export function resolveGivenFirstNameOrder(params: {
   surname?: string | null;
   mrzLine1?: string | null;
 }): string {
-  const cleanName = normalizeExtractedName(params.rawName);
-  const cleanGiven = normalizeExtractedName(params.givenName);
-  const cleanSurname = normalizeExtractedName(params.surname);
-
-  const latinGiven = cleanGiven && !containsArabicScript(cleanGiven) ? cleanGiven : '';
-  const latinSurname = cleanSurname && !containsArabicScript(cleanSurname) ? cleanSurname : '';
-
-  // 1. If Gemini provided separate given_name and surname, prefer `<Given> <Surname>`
-  // unless `cleanName` already matches `<Given> <Surname>` (preserving its casing).
-  if (latinGiven && latinSurname) {
-    const givenFirstTokens = [...tokenizeNameWords(latinGiven), ...tokenizeNameWords(latinSurname)];
-    if (cleanName && tokensEqualIgnoreCase(tokenizeNameWords(cleanName), givenFirstTokens)) {
-      return cleanName.replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
-    }
-    if (tokensEqualIgnoreCase([latinGiven], [latinSurname])) {
-      return cleanName || latinGiven;
-    }
-    return `${latinGiven} ${latinSurname}`.replace(/\s+/g, ' ').trim();
-  }
-
-  if (!cleanName) {
-    return latinGiven || latinSurname || '';
-  }
-
-  // 2. Handle explicit "SURNAME, GIVEN NAME" comma format (excluding generational suffixes like ", Jr.")
-  const commaParts = cleanName.split(',').map((p) => p.trim()).filter(Boolean);
-  if (commaParts.length === 2) {
-    const [firstPart, secondPart] = commaParts;
-    if (!GENERATIONAL_NAME_SUFFIXES.has(secondPart.toUpperCase())) {
-      return `${secondPart} ${firstPart}`.replace(/\s+/g, ' ').trim();
-    }
-  }
-
-  // 3. Cross-check against passport MRZ line 1 (which encodes SURNAME<<GIVEN<NAMES)
-  const mrzParts = parseMrzLine1NameParts(params.mrzLine1);
-  if (mrzParts && !tokensEqualIgnoreCase(mrzParts.surnameTokens, mrzParts.givenTokens)) {
-    const nameTokens = tokenizeNameWords(cleanName);
-    const reversedOrder = [...mrzParts.surnameTokens, ...mrzParts.givenTokens];
-    if (tokensEqualIgnoreCase(nameTokens, reversedOrder)) {
-      const surnameLen = mrzParts.surnameTokens.length;
-      const reordered = [...nameTokens.slice(surnameLen), ...nameTokens.slice(0, surnameLen)];
-      return reordered.join(' ');
-    }
-  }
-
-  return cleanName;
+  return resolveGivenFirstNameOrderWithMeta(params).name;
 }
 
 export interface CheckedIdResult {
@@ -414,15 +485,16 @@ export interface ResolvedNationalityResult {
   nationality: string;
   originalScriptNationality?: string;
   unknownNationality: boolean;
+  autoTransliterated?: boolean;
   warning?: string;
 }
 
 /**
  * Resolves nationality according to document type:
- * - Arabic documents or Arabic nationality values: uses the fixed all-countries lookup table to return
- *   ONLY the English country name (never demonym). Unlisted Arabic nationalities keep the original
- *   Arabic text and are flagged for review instead of guessing.
- * - Non-Arabic English documents: preserves printed wording verbatim (e.g. "USA", "Pakistani").
+ * - Arabic / non-Latin documents or nationality values: uses the fixed all-countries lookup table to return
+ *   ONLY the English country name/adjective. Unlisted non-Latin nationalities are transliterated to Latin
+ *   as a last resort and flagged for review so output is ALWAYS 100% English/Latin.
+ * - Non-Arabic English documents: preserves printed wording verbatim (e.g. "USA", "Pakistani") with diacritics stripped.
  */
 export function resolveNationalityForDocument(params: {
   nationality?: string | null;
@@ -431,27 +503,37 @@ export function resolveNationalityForDocument(params: {
 }): ResolvedNationalityResult {
   const natClean = cleanNationalityLabel(params.nationality);
   const origNatClean = cleanNationalityLabel(params.originalScriptNationality);
-  const hasArabic =
+  const hasNonLatin =
     Boolean(params.isArabicDocument) ||
-    containsArabicScript(natClean) ||
-    containsArabicScript(origNatClean);
+    containsNonLatinScript(natClean) ||
+    containsNonLatinScript(origNatClean);
 
-  if (!hasArabic) {
+  if (!hasNonLatin) {
     return {
-      nationality: natClean,
+      nationality: stripLatinDiacritics(natClean),
       unknownNationality: false,
     };
   }
 
-  const arabicCandidate = containsArabicScript(origNatClean)
+  const nonLatinCandidate = containsNonLatinScript(origNatClean)
     ? origNatClean
-    : containsArabicScript(natClean)
+    : containsNonLatinScript(natClean)
     ? natClean
     : '';
-  const englishCandidate = !containsArabicScript(natClean) ? natClean : '';
+  const englishCandidate = !containsNonLatinScript(natClean) ? stripLatinDiacritics(natClean) : '';
 
-  if (arabicCandidate) {
-    const arLookup = lookupArabicCountryName(arabicCandidate);
+  if (nonLatinCandidate) {
+    // Check non-Arabic scripts (Bangla, Devanagari, Urdu) + Arabic lookup
+    const nonLatinMapped = lookupNonLatinCountryName(nonLatinCandidate);
+    if (nonLatinMapped) {
+      return {
+        nationality: nonLatinMapped,
+        originalScriptNationality: nonLatinCandidate,
+        unknownNationality: false,
+      };
+    }
+
+    const arLookup = lookupArabicCountryName(nonLatinCandidate);
     if (arLookup.matched) {
       return {
         nationality: arLookup.country,
@@ -460,11 +542,14 @@ export function resolveNationalityForDocument(params: {
       };
     }
 
-    if (!arLookup.isDistractor && arLookup.originalArabic) {
+    if (!arLookup.isDistractor && nonLatinCandidate) {
+      const fallbackLatin = transliterateNonLatinToLatinFallback(nonLatinCandidate);
       return {
-        nationality: arLookup.originalArabic,
+        nationality: fallbackLatin,
+        originalScriptNationality: nonLatinCandidate,
         unknownNationality: true,
-        warning: `Nationality "${arLookup.originalArabic}" is not in the country lookup table — please review.`,
+        autoTransliterated: Boolean(fallbackLatin),
+        warning: `Nationality "${nonLatinCandidate}" is not in the country lookup table and was auto-transliterated to "${fallbackLatin}" — please verify.`,
       };
     }
   }
@@ -634,8 +719,10 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
   }
 
   const warnings: string[] = [];
+  let nameOrderUnverified = false;
+  let autoTransliterated = false;
 
-  // 1. Name resolution: never guess unclear values; use printed English or careful Arabic transliteration + original Arabic below
+  // 1. Name resolution: never guess unclear values; enforce GIVEN SURNAME order & 100% Latin output
   let resolvedName = '';
   let extraScriptName = '';
   if (modelUnclearSet.has('name')) {
@@ -644,34 +731,53 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
     const cleanPrimaryName = normalizeExtractedName(raw.name);
     const cleanOrigName = normalizeExtractedName(raw.original_script_name ?? raw.arabic_name);
 
-    const primaryIsArabic = Boolean(cleanPrimaryName && containsArabicScript(cleanPrimaryName));
-    const englishPrintedName = primaryIsArabic
-      ? ''
-      : resolveGivenFirstNameOrder({
+    const primaryIsNonLatin = Boolean(cleanPrimaryName && containsNonLatinScript(cleanPrimaryName));
+    const nameMeta = primaryIsNonLatin
+      ? { name: '', nameOrderUnverified: false }
+      : resolveGivenFirstNameOrderWithMeta({
           rawName: cleanPrimaryName,
           givenName: raw.given_name,
           surname: raw.surname,
           mrzLine1: raw.mrz_line1,
+          nameSource: raw.name_source,
         });
-    const arabicName = cleanOrigName || (primaryIsArabic ? cleanPrimaryName : '');
+    const englishPrintedName = nameMeta.name;
+    const origNonLatinName = cleanOrigName || (primaryIsNonLatin ? cleanPrimaryName : '');
 
-    if (englishPrintedName) {
-      resolvedName = englishPrintedName;
+    if (englishPrintedName && !containsNonLatinScript(englishPrintedName)) {
+      resolvedName = stripLatinDiacritics(englishPrintedName);
+      nameOrderUnverified = nameMeta.nameOrderUnverified;
       extraScriptName =
-        arabicName && arabicName !== englishPrintedName ? arabicName : '';
-    } else if (arabicName) {
-      if (containsArabicScript(arabicName)) {
-        const transliterated = transliterateArabicNameToLatin(arabicName);
+        origNonLatinName && origNonLatinName !== resolvedName ? origNonLatinName : '';
+    } else if (origNonLatinName) {
+      if (containsArabicScript(origNonLatinName)) {
+        const transliterated = transliterateArabicNameToLatin(origNonLatinName);
         if (transliterated) {
-          resolvedName = transliterated;
-          extraScriptName = arabicName;
+          resolvedName = stripLatinDiacritics(transliterated);
+          extraScriptName = origNonLatinName;
+          autoTransliterated = true;
         } else {
           modelUnclearSet.add('name');
           warnings.push('Could not transliterate Arabic name cleanly — please review.');
         }
+      } else if (containsNonLatinScript(origNonLatinName)) {
+        const transliterated = transliterateNonLatinToLatinFallback(origNonLatinName);
+        if (transliterated) {
+          resolvedName = transliterated;
+          extraScriptName = origNonLatinName;
+          autoTransliterated = true;
+        } else {
+          modelUnclearSet.add('name');
+          warnings.push('Could not transliterate non-Latin name cleanly — please review.');
+        }
       } else {
-        resolvedName = arabicName;
+        resolvedName = stripLatinDiacritics(origNonLatinName);
       }
+    } else if (englishPrintedName) {
+      // Fallback if englishPrintedName somehow still had non-Latin characters
+      resolvedName = transliterateNonLatinToLatinFallback(englishPrintedName);
+      autoTransliterated = true;
+      warnings.push('Name auto-transliterated to English — please verify.');
     }
   }
 
@@ -715,6 +821,9 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
     resolvedNationality = natRes.nationality;
     extraScriptNationality = natRes.originalScriptNationality;
     unknownNationality = natRes.unknownNationality;
+    if (natRes.autoTransliterated) {
+      autoTransliterated = true;
+    }
     if (natRes.warning) {
       warnings.push(natRes.warning);
     }
@@ -783,6 +892,8 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
     ...(extraScriptNationality ? { originalScriptNationality: extraScriptNationality } : {}),
     ...(normalizedDates.length > 0 ? { dates: normalizedDates } : {}),
     ...(hasMrzDisagreement ? { mrzMismatch: true, mrzDocumentNumber: mrzDoc } : {}),
+    ...(nameOrderUnverified && resolvedName ? { nameOrderUnverified: true } : {}),
+    ...(autoTransliterated ? { autoTransliterated: true } : {}),
     ...(needsReview ? { needsReview: true } : {}),
     ...(unclearFields.length > 0 ? { unclearFields } : {}),
     ...(unknownNationality ? { unknownNationality: true } : {}),

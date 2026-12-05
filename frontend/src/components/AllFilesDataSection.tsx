@@ -148,7 +148,13 @@ export function ExtractNameCell({
 }: {
   row: Pick<
     ExtractTableRow,
-    'rowId' | 'status' | 'uploadProgress' | 'name' | 'unclearFields'
+    | 'rowId'
+    | 'status'
+    | 'uploadProgress'
+    | 'name'
+    | 'unclearFields'
+    | 'nameOrderUnverified'
+    | 'autoTransliterated'
   >;
   copiedKey: string | null;
   onCopy: () => void;
@@ -181,14 +187,29 @@ export function ExtractNameCell({
           </button>
         )}
       </div>
-      {row.status === 'done' && row.unclearFields?.includes('name') && (
-        <div>
-          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 dark:border dark:border-amber-500/30">
-            <AlertTriangle className="w-2.5 h-2.5" />
-            Unclear name — review
-          </span>
-        </div>
-      )}
+      {row.status === 'done' &&
+        (row.unclearFields?.includes('name') ||
+          row.nameOrderUnverified ||
+          row.autoTransliterated) && (
+          <div className="flex flex-wrap items-center gap-1">
+            {row.unclearFields?.includes('name') && (
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 dark:border dark:border-amber-500/30">
+                <AlertTriangle className="w-2.5 h-2.5" />
+                Unclear name — review
+              </span>
+            )}
+            {row.nameOrderUnverified && (
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                name order unverified
+              </span>
+            )}
+            {row.autoTransliterated && (
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 dark:border dark:border-amber-500/30">
+                auto-transliterated, please verify
+              </span>
+            )}
+          </div>
+        )}
     </div>
   );
 }

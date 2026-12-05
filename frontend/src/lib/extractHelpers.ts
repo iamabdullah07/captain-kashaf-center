@@ -41,6 +41,8 @@ export interface ExtractTableRow {
   dates?: string[];
   mrzMismatch?: boolean;
   mrzDocumentNumber?: string;
+  nameOrderUnverified?: boolean;
+  autoTransliterated?: boolean;
   needsReview?: boolean;
   unclearFields?: string[];
   unknownNationality?: boolean;
