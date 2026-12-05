@@ -287,23 +287,35 @@ function sendReservedUploadXhr(params: {
 
     xhr.onload = () => {
       cleanup();
+      let parsed: (CreatedQrRecord & { error?: string }) | null = null;
       try {
-        const parsed = JSON.parse(xhr.responseText || '{}') as CreatedQrRecord & { error?: string };
-        if (xhr.status >= 200 && xhr.status < 300) {
-          onProgress(100);
-          resolve(parsed);
-        } else {
-          reject(new Error(parsed.error || `Upload failed (${xhr.status})`));
-        }
+        parsed = JSON.parse(xhr.responseText || '{}') as CreatedQrRecord & { error?: string };
       } catch {
-        reject(new Error(`Upload failed (${xhr.status})`));
+        parsed = null;
       }
+
+      if (xhr.status >= 200 && xhr.status < 300 && parsed) {
+        onProgress(100);
+        resolve(parsed);
+        return;
+      }
+
+      const serverMsg = parsed?.error ? `HTTP ${xhr.status}: ${parsed.error}` : `Upload failed (HTTP ${xhr.status})`;
+      const err = new Error(serverMsg) as Error & { status?: number; isTransient?: boolean };
+      err.status = xhr.status;
+      // Retry only 5xx, 408, 429 — never 4xx
+      err.isTransient = xhr.status === 408 || xhr.status === 429 || xhr.status >= 500;
+      reject(err);
     };
 
     xhr.onerror = () => {
       cleanup();
-      const err = new Error('Network error while uploading file.');
-      (err as Error & { isTransientNetwork?: boolean }).isTransientNetwork = true;
+      const err = new Error('Network error while uploading file (connection dropped or blocked by CORS).') as Error & {
+        status?: number;
+        isTransientNetwork?: boolean;
+      };
+      err.status = 0;
+      err.isTransientNetwork = true;
       reject(err);
     };
     xhr.onabort = () => {
@@ -323,8 +335,9 @@ export async function uploadToReservedSlot(params: {
   signal?: AbortSignal;
   onProgress: (pct: number) => void;
 }): Promise<CreatedQrRecord> {
+  const RETRY_DELAYS_MS = [1000, 2000, 4000];
   let lastErr: unknown;
-  for (let attempt = 0; attempt <= MAX_NETWORK_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
     try {
       return await sendReservedUploadXhr(params);
     } catch (err) {
@@ -332,13 +345,27 @@ export async function uploadToReservedSlot(params: {
       if ((err as Error)?.name === 'AbortError' || params.signal?.aborted) {
         throw err;
       }
-      const isTransient = Boolean((err as Error & { isTransientNetwork?: boolean })?.isTransientNetwork);
-      if (!isTransient || attempt >= MAX_NETWORK_RETRIES) {
+      const typedErr = err as Error & { status?: number; isTransient?: boolean; isTransientNetwork?: boolean };
+      const canRetryHttp = Boolean(typedErr.isTransient);
+      const isNetworkDrop = Boolean(typedErr.isTransientNetwork);
+
+      if ((!canRetryHttp && !isNetworkDrop) || attempt >= RETRY_DELAYS_MS.length) {
         throw err;
       }
+
+      // If XHR failed with status 0, check /api/health: if health succeeds with 200,
+      // the server is reachable and PUT was likely blocked by CORS — do not retry.
+      if (isNetworkDrop) {
+        const healthOk = await fetch(`${API_BASE_URL}/api/health`, { mode: 'cors', cache: 'no-store' })
+          .then((r) => r.ok)
+          .catch(() => false);
+        if (healthOk) {
+          throw new Error('Upload blocked by browser security/CORS policy or preflight failure.');
+        }
+      }
+
       params.onProgress(0);
-      await fetch(`${API_BASE_URL}/api/health`, { mode: 'cors', cache: 'no-store' }).catch(() => {});
-      await sleep(300 * (attempt + 1));
+      await sleep(RETRY_DELAYS_MS[attempt]);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Network error while uploading file.');

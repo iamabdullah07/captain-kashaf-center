@@ -474,6 +474,11 @@ export function DocumentQrEditor() {
   // ── Retry upload if it failed ─────────────────────────────────────────────
   const handleRetryUpload = useCallback(async () => {
     if (!selectedFile || !workingPdfBytes || !inspection || !pdfDocument) return;
+    const prevError = uploadError ?? '';
+    const shouldReReserve = /HTTP 40[39]|expired|cancelled|already used/i.test(prevError);
+    if (shouldReReserve) {
+      reservedSlotRef.current = null;
+    }
     setUploadError(null);
     setUploadProgress(0);
     setUploadSaved(false);
@@ -554,7 +559,7 @@ export function DocumentQrEditor() {
         setUploadPending(false);
       }
     }
-  }, [selectedFile, workingPdfBytes, inspection, pdfDocument, safeMargin, setStep]);
+  }, [selectedFile, workingPdfBytes, inspection, pdfDocument, safeMargin, uploadError, setStep]);
 
   // Re-render editor preview QR whenever the safe quiet margin checkbox changes
   useEffect(() => {
