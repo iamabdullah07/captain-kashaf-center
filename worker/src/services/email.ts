@@ -7,28 +7,38 @@ export interface EmailMessage {
   text: string;
 }
 
+export interface EmailDispatchResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
 /**
- * Sends transactional email via Resend (default) or Brevo using Worker secrets.
- * Never logs secrets or sensitive tokens.
+ * Sends transactional email via Resend (default) or Brevo using Worker secrets,
+ * returning provider status & error details without logging secrets or OTPs.
  */
-export async function sendEmail(env: Env, message: EmailMessage, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+export async function sendEmailDetailed(
+  env: Env,
+  message: EmailMessage,
+  fetchImpl: typeof fetch = fetch
+): Promise<EmailDispatchResult> {
   const apiKey = env.EMAIL_API_KEY;
   if (!apiKey) {
     console.warn('EMAIL_API_KEY is not configured; skipping email dispatch.');
-    return false;
+    return { ok: false, error: 'EMAIL_API_KEY is not configured.' };
   }
 
   const provider = (env.EMAIL_PROVIDER ?? 'resend').toLowerCase();
   const from = env.EMAIL_FROM ?? 'Captain Kashaf Center <onboarding@resend.dev>';
 
   try {
+    let res: Response;
     if (provider === 'brevo') {
-      // Parse "Name <email@domain>" if provided
       const match = from.match(/^(.*)<([^>]+)>$/);
       const senderName = match ? match[1].trim() : 'Captain Kashaf Center';
       const senderEmail = match ? match[2].trim() : from.trim();
 
-      const res = await fetchImpl('https://api.brevo.com/v3/smtp/email', {
+      res = await fetchImpl('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: {
           'api-key': apiKey,
@@ -42,30 +52,52 @@ export async function sendEmail(env: Env, message: EmailMessage, fetchImpl: type
           textContent: message.text,
         }),
       });
-      return res.ok;
+    } else {
+      res = await fetchImpl('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from,
+          to: [message.to],
+          subject: message.subject,
+          html: message.html,
+          text: message.text,
+        }),
+      });
     }
 
-    // Default: Resend API
-    const res = await fetchImpl('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from,
-        to: [message.to],
-        subject: message.subject,
-        html: message.html,
-        text: message.text,
-      }),
-    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      let errMsg = errBody.slice(0, 200);
+      try {
+        const parsed = JSON.parse(errBody) as { message?: string; error?: string };
+        if (parsed?.message) errMsg = parsed.message;
+        else if (parsed?.error) errMsg = parsed.error;
+      } catch {
+        // keep raw text snippet
+      }
+      console.warn(`Email dispatch failed (${provider} HTTP ${res.status}): ${errMsg || 'unknown error'}`);
+      return { ok: false, status: res.status, error: errMsg || `HTTP ${res.status}` };
+    }
 
-    return res.ok;
+    return { ok: true, status: res.status };
   } catch (err) {
-    console.warn('Email dispatch failed:', err instanceof Error ? err.message : 'unknown error');
-    return false;
+    const msg = err instanceof Error ? err.message : 'unknown error';
+    console.warn(`Email dispatch failed (${provider}): ${msg}`);
+    return { ok: false, error: msg };
   }
+}
+
+/**
+ * Sends transactional email via Resend (default) or Brevo using Worker secrets.
+ * Never logs secrets or sensitive tokens.
+ */
+export async function sendEmail(env: Env, message: EmailMessage, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const result = await sendEmailDetailed(env, message, fetchImpl);
+  return result.ok;
 }
 
 export function buildPasswordResetEmail(resetUrl: string, appName = 'Captain Kashaf Center'): {

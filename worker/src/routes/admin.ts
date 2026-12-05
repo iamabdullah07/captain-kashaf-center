@@ -27,6 +27,7 @@ import {
   buildEmailChangeOtpEmail,
   buildPasswordResetEmail,
   sendEmail,
+  sendEmailDetailed,
 } from '../services/email';
 import {
   getStorageStats,
@@ -1782,10 +1783,23 @@ export function createAdminRoutes() {
       otp,
       newEmailMasked: maskEmail(newEmail),
     });
-    const emailSent = await sendEmail(c.env, {
+    const emailResult = await sendEmailDetailed(c.env, {
       to: auth.admin.email,
       ...emailPayload,
     });
+
+    if (!emailResult.ok && c.env.EMAIL_API_KEY) {
+      await c.env.DB
+        .prepare('UPDATE email_change_otps SET used_at = ? WHERE used_at IS NULL')
+        .bind(now)
+        .run();
+      return c.json(
+        {
+          error: `Could not send verification email (${emailResult.status ? `HTTP ${emailResult.status}` : 'network error'}): ${emailResult.error ?? 'Unknown email provider error'}`,
+        },
+        emailResult.status === 403 ? 403 : 502
+      );
+    }
 
     return c.json({
       ok: true,
@@ -1793,7 +1807,7 @@ export function createAdminRoutes() {
       maskedNewEmail: maskEmail(newEmail),
       expiresInSeconds: Math.floor(EMAIL_OTP_TTL_MS / 1000),
       resendCooldownSeconds: Math.floor(EMAIL_OTP_RESEND_COOLDOWN_MS / 1000),
-      emailSent,
+      emailSent: emailResult.ok,
     });
   });
 
