@@ -32,6 +32,14 @@ export interface ConvertedWordResult {
   uploadTicket?: string;
 }
 
+export interface ReservedUploadSlot {
+  id: string;
+  shortUrl: string;
+  deleteToken: string;
+  uploadToken: string;
+  expiresAt: number;
+}
+
 const MAX_NETWORK_RETRIES = 3;
 
 function sleep(ms: number): Promise<void> {
@@ -217,6 +225,138 @@ export async function uploadFileWithProgress(params: {
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Network error while uploading file.');
+}
+
+export async function reserveUploadSlot(params: {
+  fileName: string;
+  sizeBytes: number;
+  category: UploadCategory;
+  mimeType?: string;
+  turnstileToken?: string;
+}): Promise<ReservedUploadSlot> {
+  const res = await fetchWithRetry(`${API_BASE_URL}/api/upload/reserve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as ReservedUploadSlot & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Could not reserve upload slot (${res.status}).`);
+  }
+  return data;
+}
+
+function sendReservedUploadXhr(params: {
+  id: string;
+  uploadToken: string;
+  file: File;
+  category: UploadCategory;
+  signal?: AbortSignal;
+  onProgress: (pct: number) => void;
+}): Promise<CreatedQrRecord> {
+  const { id, uploadToken, file, category, signal, onProgress } = params;
+
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Upload was cancelled.', 'AbortError'));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', `${API_BASE_URL}/api/upload/${encodeURIComponent(id)}`, true);
+
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+    xhr.setRequestHeader('X-File-Category', category);
+    xhr.setRequestHeader('X-Upload-Token', uploadToken);
+
+    const onAbortSignal = () => {
+      xhr.abort();
+    };
+    signal?.addEventListener('abort', onAbortSignal, { once: true });
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbortSignal);
+    };
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      cleanup();
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}') as CreatedQrRecord & { error?: string };
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress(100);
+          resolve(parsed);
+        } else {
+          reject(new Error(parsed.error || `Upload failed (${xhr.status})`));
+        }
+      } catch {
+        reject(new Error(`Upload failed (${xhr.status})`));
+      }
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      const err = new Error('Network error while uploading file.');
+      (err as Error & { isTransientNetwork?: boolean }).isTransientNetwork = true;
+      reject(err);
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException('Upload was cancelled.', 'AbortError'));
+    };
+
+    xhr.send(file);
+  });
+}
+
+export async function uploadToReservedSlot(params: {
+  id: string;
+  uploadToken: string;
+  file: File;
+  category: UploadCategory;
+  signal?: AbortSignal;
+  onProgress: (pct: number) => void;
+}): Promise<CreatedQrRecord> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= MAX_NETWORK_RETRIES; attempt++) {
+    try {
+      return await sendReservedUploadXhr(params);
+    } catch (err) {
+      lastErr = err;
+      if ((err as Error)?.name === 'AbortError' || params.signal?.aborted) {
+        throw err;
+      }
+      const isTransient = Boolean((err as Error & { isTransientNetwork?: boolean })?.isTransientNetwork);
+      if (!isTransient || attempt >= MAX_NETWORK_RETRIES) {
+        throw err;
+      }
+      params.onProgress(0);
+      await fetch(`${API_BASE_URL}/api/health`, { mode: 'cors', cache: 'no-store' }).catch(() => {});
+      await sleep(300 * (attempt + 1));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Network error while uploading file.');
+}
+
+export async function cancelOrDeleteUpload(id: string, token: string): Promise<void> {
+  const res = await fetchWithRetry(`${API_BASE_URL}/api/upload/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Delete-Token': token,
+    },
+    body: JSON.stringify({ deleteToken: token }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok && res.status !== 404 && res.status !== 410) {
+    throw new Error(data.error || 'Could not cancel upload.');
+  }
 }
 
 export async function convertWordToPdf(params: {

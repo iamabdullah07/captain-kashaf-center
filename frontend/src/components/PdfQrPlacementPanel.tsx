@@ -74,8 +74,13 @@ interface PdfQrPlacementPanelProps {
   safeMargin?: boolean;
   onSafeMarginChange?: (next: boolean) => void;
   isGeneratingQr?: boolean;
-  /** True while the background upload is still in flight — disables Download button */
+  /** True while the background upload is still in flight (status chip only, does not block Download) */
   uploadPending?: boolean;
+  /** True after user clicked Download while upload is still finishing */
+  waitingForUpload?: boolean;
+  uploadProgress?: number;
+  /** True when upload failed and user must retry before downloading */
+  uploadBlocked?: boolean;
   downloading?: boolean;
   downloadSuccess?: boolean;
   downloadError?: string | null;
@@ -112,7 +117,10 @@ export function PdfQrPlacementPanel({
   safeMargin,
   onSafeMarginChange,
   isGeneratingQr = false,
-  uploadPending = false,
+  uploadPending: _uploadPending = false,
+  waitingForUpload = false,
+  uploadProgress = 0,
+  uploadBlocked = false,
   downloading = false,
   downloadSuccess = false,
   downloadError = null,
@@ -553,7 +561,7 @@ export function PdfQrPlacementPanel({
     handleUpdatePlacement(activeOnCurrentPage.id, clamped);
   };
 
-  const canDownload = Boolean(qrPngDataUrl) && placements.length > 0 && !downloading && !deletedMessage && !uploadPending;
+  const canDownload = Boolean(qrPngDataUrl) && placements.length > 0 && !downloading && !deletedMessage && !uploadBlocked;
 
   return (
     <section
@@ -1112,15 +1120,15 @@ export function PdfQrPlacementPanel({
               onClick={() => void handleDownloadClick()}
               className="ck-btn-primary w-full h-[40px] px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
             >
-              {downloading ? (
+              {waitingForUpload ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
+                  <span>Finishing upload... {uploadProgress}%</span>
+                </>
+              ) : downloading ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
                   <span>Preparing PDF...</span>
-                </>
-              ) : uploadPending ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
-                  <span>Uploading… (available soon)</span>
                 </>
               ) : !qrPngDataUrl ? (
                 <>
@@ -1441,12 +1449,18 @@ export function PdfQrPlacementPanel({
           onClick={() => void handleDownloadClick()}
           className="ck-btn-primary px-4 py-2 rounded-xl font-bold text-xs inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
         >
-          {downloading ? (
+          {waitingForUpload || downloading ? (
             <Loader2 className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F] animate-spin" />
           ) : (
             <Download className="w-3.5 h-3.5 text-[#D9A441] dark:text-[#0B0B0F]" />
           )}
-          <span>{downloading ? 'Preparing...' : 'Download PDF with QR'}</span>
+          <span>
+            {waitingForUpload
+              ? `Finishing upload... ${uploadProgress}%`
+              : downloading
+                ? 'Preparing...'
+                : 'Download PDF with QR'}
+          </span>
         </button>
       </div>
     </section>

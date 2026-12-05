@@ -19,9 +19,17 @@ import {
 import {
   deleteUploadedItem,
   fetchApiCapabilities,
-  uploadFileWithProgress,
+  reserveUploadSlot,
   type CreatedQrRecord,
+  type ReservedUploadSlot,
 } from '../lib/api';
+import {
+  handleChangeFileForUpload,
+  hasPendingDownloadedUploads,
+  markManagedUploadDownloaded,
+  startManagedReservedUpload,
+  subscribeBackgroundUploads,
+} from '../lib/uploadManager';
 import {
   generateDocumentWithOriginalQr,
 } from '../lib/documentQrFlow';
@@ -150,6 +158,9 @@ export function DocumentQrEditor() {
   const [originalRecord, setOriginalRecord] = useState<CreatedQrRecord | null>(null);
   /** True while background upload is still in flight */
   const [uploadPending, setUploadPending] = useState(false);
+  const [uploadSaved, setUploadSaved] = useState(false);
+  const [waitingForUpload, setWaitingForUpload] = useState(false);
+  const [bgToast, setBgToast] = useState<string | null>(null);
   const [sourceKind, setSourceKind] = useState<EditableDocKind | null>(null);
   const [workingPdfBytes, setWorkingPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfDocument, setPdfDocument] = useState<PDFDocumentProxy | null>(null);
@@ -168,9 +179,32 @@ export function DocumentQrEditor() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const openReqIdRef = useRef(0);
+  const reservedSlotRef = useRef<ReservedUploadSlot | null>(null);
+  const uploadPromiseRef = useRef<Promise<CreatedQrRecord> | null>(null);
 
   // ── Timing log ref ──
   const timingRef = useRef<ReturnType<typeof createTimingLog> | null>(null);
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasPendingDownloadedUploads()) {
+        e.preventDefault();
+        e.returnValue =
+          'Your QR link is not ready yet, leaving now will break the QR in the downloaded file';
+        return e.returnValue;
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    const unsubscribe = subscribeBackgroundUploads(() => {
+      if (!hasPendingDownloadedUploads()) {
+        setBgToast(null);
+      }
+    });
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -206,6 +240,14 @@ export function DocumentQrEditor() {
 
   const resetEditorSession = () => {
     openReqIdRef.current += 1;
+    if (reservedSlotRef.current) {
+      const bg = handleChangeFileForUpload(reservedSlotRef.current.id);
+      if (bg.keptInBackground && bg.stillUploading) {
+        setBgToast('Finishing upload in background...');
+      }
+      reservedSlotRef.current = null;
+    }
+    uploadPromiseRef.current = null;
     if (pdfDocument) {
       pdfDocument.loadingTask.destroy().catch(() => {});
     }
@@ -214,6 +256,8 @@ export function DocumentQrEditor() {
     }
     setOriginalRecord(null);
     setUploadPending(false);
+    setUploadSaved(false);
+    setWaitingForUpload(false);
     setSourceKind(null);
     setWorkingPdfBytes(null);
     setPdfDocument(null);
@@ -230,14 +274,14 @@ export function DocumentQrEditor() {
   };
 
   /**
-   * Fast-open flow for PDFs:
-   *   1. Read file bytes  → local
-   *   2. Inspect PDF      → local (pdf-lib)
-   *   3. Load pdf.js      → local
-   *   4. Generate QR      → local (synchronous)
-   *   5. Show editor
-   *   6. Upload in background → server
-   *   7. Enable Download button when upload completes
+   * Reserve-first parallel open flow for PDFs:
+   *   1. Reserve short ID + uploadToken (<1s)
+   *   2. Build real QR immediately from reserved shortUrl (no placeholder QR)
+   *   3. Run in parallel:
+   *      (a) Local file bytes + pdf-lib inspection + pdf.js preview
+   *      (b) Background upload to reserved ID (PUT /api/upload/:id)
+   *   4. Editor & Download button are active as soon as local preview is ready;
+   *      Download waits only if user clicks it before upload confirms 'ready'.
    */
   const openDocumentSession = useCallback(
     async (file: File, kind: EditableDocKind, _token: string) => {
@@ -254,152 +298,57 @@ export function DocumentQrEditor() {
 
       setPreparing(true);
       setUploadProgress(0);
+      setUploadSaved(false);
+      setWaitingForUpload(false);
       setSteps(INITIAL_STEPS.map((s) => ({ ...s, status: 'idle' })));
 
       const timing = createTimingLog(`PDF open: ${file.name} (${formatBytes(file.size)})`);
       timingRef.current = timing;
 
-      // ── STEP 1: Read file bytes (local) ──────────────────────────────────
-      setStep('reading', 'running');
-      timing.mark('reading file');
-      let pdfBytes: Uint8Array;
+      // ── STEP 1: Reserve short ID first (<1s) ────────────────────────────
+      timing.mark('reserve start');
+      let reserved: ReservedUploadSlot;
       try {
-        pdfBytes = new Uint8Array(await file.arrayBuffer());
-        timing.mark('reading done');
-      } catch (err) {
-        timing.mark('reading FAILED');
-        timing.report();
-        setStep('reading', 'error');
-        if (openReqIdRef.current === reqId) {
-          setError(err instanceof Error ? err.message : 'Could not read the file.');
-          setPreparing(false);
-        }
-        return;
-      }
-      if (openReqIdRef.current !== reqId) return;
-      setStep('reading', 'done');
-
-      // ── STEP 2: Inspect PDF (local, pdf-lib) ─────────────────────────────
-      setStep('inspecting', 'running');
-      timing.mark('inspecting PDF');
-      let pdfInspection: PdfInspectionResult;
-      try {
-        pdfInspection = await inspectPdfForEditing(pdfBytes);
-        timing.mark('inspection done');
-      } catch (err) {
-        timing.mark('inspection FAILED');
-        timing.report();
-        setStep('inspecting', 'error');
-        if (openReqIdRef.current === reqId) {
-          setError(err instanceof Error ? err.message : 'Unable to open PDF.');
-          setPreparing(false);
-        }
-        return;
-      }
-      if (openReqIdRef.current !== reqId) return;
-      setStep('inspecting', 'done');
-
-      // ── STEP 3: Load pdf.js (local) ──────────────────────────────────────
-      setStep('loading-pdfjs', 'running');
-      timing.mark('getDocument');
-      let loadedPdf: PDFDocumentProxy;
-      try {
-        const loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice() });
-        loadedPdf = await loadingTask.promise;
-        timing.mark('getDocument done');
-      } catch (err) {
-        timing.mark('getDocument FAILED');
-        timing.report();
-        setStep('loading-pdfjs', 'error');
-        if (openReqIdRef.current === reqId) {
-          setError(err instanceof Error ? err.message : 'Could not parse PDF preview.');
-          setPreparing(false);
-        }
-        return;
-      }
-      if (openReqIdRef.current !== reqId) {
-        loadedPdf.loadingTask.destroy().catch(() => {});
-        return;
-      }
-      setStep('loading-pdfjs', 'done');
-
-      // ── STEP 4: Generate QR (synchronous, uses a placeholder URL first) ──
-      //    We'll use the actual shortUrl once upload completes. For now we
-      //    reserve the QR slot with a placeholder so the user sees something
-      //    immediately. The placeholder URL will be replaced when the upload
-      //    result arrives. We skip the QR step here and generate it after
-      //    we have the short ID from the upload.
-      //
-      //    Strategy: show editor now (with null qrDataUrl → placeholder QR),
-      //    upload in background, replace QR data url when upload finishes.
-      //    Download button stays disabled until upload confirms.
-
-      // Show editor immediately with placeholder QR
-      setStep('qr', 'running');
-      timing.mark('showing editor');
-
-      if (openReqIdRef.current !== reqId) {
-        loadedPdf.loadingTask.destroy().catch(() => {});
-        return;
-      }
-
-      // Transition to editor view — preview is visible NOW
-      setWorkingPdfBytes(pdfBytes);
-      setPdfDocument(loadedPdf);
-      setInspection(pdfInspection);
-      setSourceKind(kind);
-      setUploadPending(true);
-      setPreparing(false); // Hide the loading card
-
-      timing.mark('editor visible');
-      console.info(
-        '[CK] First paint ready in',
-        Math.round(performance.now() - (timing.report()[0]?.startMs ?? 0)),
-        'ms (upload running in background)'
-      );
-
-      // ── STEP 5: Upload in background ─────────────────────────────────────
-      setStep('uploading', 'running');
-      timing.mark('upload start');
-
-      let uploadedRecord: CreatedQrRecord | null = null;
-      try {
-        uploadedRecord = await uploadFileWithProgress({
-          file,
+        reserved = await reserveUploadSlot({
+          fileName: file.name,
+          sizeBytes: file.size,
           category: 'document',
-          turnstileToken: '',
-          onProgress: (pct) => {
-            if (openReqIdRef.current === reqId) setUploadProgress(pct);
-          },
+          mimeType: file.type || 'application/pdf',
         });
-        timing.mark('upload done');
+        timing.mark('reserve done');
       } catch (err) {
-        timing.mark('upload FAILED');
+        timing.mark('reserve FAILED');
         timing.report();
-        setStep('uploading', 'error');
         if (openReqIdRef.current === reqId) {
-          setUploadError(
-            err instanceof Error ? err.message : 'Upload failed. Please retry.'
-          );
-          setUploadPending(false);
+          setError(err instanceof Error ? err.message : 'Could not reserve upload slot. Please retry.');
+          setPreparing(false);
         }
         return;
       }
 
       if (openReqIdRef.current !== reqId) {
-        // User changed file — delete the uploaded record
-        void deleteUploadedItem(uploadedRecord.id, uploadedRecord.deleteToken).catch(() => {});
+        void handleChangeFileForUpload(reserved.id);
         return;
       }
-      setStep('uploading', 'done');
 
-      // ── Now we have the short URL — generate the real QR ─────────────────
+      reservedSlotRef.current = reserved;
+      const initialRecord: CreatedQrRecord = {
+        id: reserved.id,
+        type: 'document',
+        shortUrl: reserved.shortUrl,
+        deleteToken: reserved.deleteToken,
+        originalName: file.name,
+        sizeBytes: file.size,
+        createdAt: Date.now(),
+      };
+      setOriginalRecord(initialRecord);
+
+      // ── STEP 2: Build real QR immediately from reserved shortUrl ────────
       setStep('qr', 'running');
       timing.mark('QR generation');
-      let verifiedQr: ReturnType<typeof generateVerifiedQr>;
       try {
-        verifiedQr = generateVerifiedQr({
-          shortUrl: uploadedRecord.shortUrl,
+        const verifiedQr = generateVerifiedQr({
+          shortUrl: reserved.shortUrl,
           sizePx: 1000,
           errorCorrection: 'M',
           fgColor: '#0A1832',
@@ -407,33 +356,117 @@ export function DocumentQrEditor() {
           safeMargin,
           strictMargin: true,
         });
+        setGeneratedQrDataUrl(verifiedQr.pngDataUrl);
+        setQrModuleCount(verifiedQr.moduleCount);
+        setStep('qr', 'done');
         timing.mark('QR done');
       } catch (err) {
-        timing.mark('QR FAILED');
-        timing.report();
         setStep('qr', 'error');
-        // Keep editor open — user can still see the placeholder
         if (openReqIdRef.current === reqId) {
           setError(err instanceof Error ? err.message : 'QR generation failed.');
-          setOriginalRecord(uploadedRecord);
-          setUploadPending(false);
+          setPreparing(false);
         }
         return;
       }
 
-      if (openReqIdRef.current !== reqId) {
-        void deleteUploadedItem(uploadedRecord.id, uploadedRecord.deleteToken).catch(() => {});
-        return;
+      // ── STEP 3: Start upload RIGHT AWAY in parallel with local parsing ──
+      setStep('uploading', 'running');
+      setUploadPending(true);
+      timing.mark('upload start');
+
+      const managed = startManagedReservedUpload({
+        reserved,
+        file,
+        category: 'document',
+        onProgress: (pct) => {
+          if (openReqIdRef.current === reqId) setUploadProgress(pct);
+        },
+      });
+      uploadPromiseRef.current = managed.promise;
+
+      const uploadWatcher = managed.promise
+        .then((confirmedRecord) => {
+          timing.mark('upload done');
+          if (openReqIdRef.current === reqId) {
+            setOriginalRecord((prev) => ({
+              ...confirmedRecord,
+              deleteToken: confirmedRecord.deleteToken || prev?.deleteToken || reserved.deleteToken,
+            }));
+            setUploadPending(false);
+            setUploadSaved(true);
+            setStep('uploading', 'done');
+            timing.report();
+          }
+        })
+        .catch((err) => {
+          if ((err as Error)?.name === 'AbortError') return;
+          timing.mark('upload FAILED');
+          timing.report();
+          if (openReqIdRef.current === reqId) {
+            setStep('uploading', 'error');
+            setUploadError(err instanceof Error ? err.message : 'Upload failed. Please retry.');
+            setUploadPending(false);
+            setWaitingForUpload(false);
+          }
+        });
+
+      const parseLocalPdf = async () => {
+        // (a) Read file bytes
+        setStep('reading', 'running');
+        timing.mark('reading file');
+        const pdfBytes = new Uint8Array(await file.arrayBuffer());
+        timing.mark('reading done');
+        if (openReqIdRef.current !== reqId) return;
+        setStep('reading', 'done');
+
+        // (b) Inspect PDF (pdf-lib)
+        setStep('inspecting', 'running');
+        timing.mark('inspecting PDF');
+        const pdfInspection = await inspectPdfForEditing(pdfBytes);
+        timing.mark('inspection done');
+        if (openReqIdRef.current !== reqId) return;
+        setStep('inspecting', 'done');
+
+        // (c) Load pdf.js preview
+        setStep('loading-pdfjs', 'running');
+        timing.mark('getDocument');
+        const loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice() });
+        const loadedPdf = await loadingTask.promise;
+        timing.mark('getDocument done');
+        if (openReqIdRef.current !== reqId) {
+          loadedPdf.loadingTask.destroy().catch(() => {});
+          return;
+        }
+        setStep('loading-pdfjs', 'done');
+
+        setWorkingPdfBytes(pdfBytes);
+        setPdfDocument(loadedPdf);
+        setInspection(pdfInspection);
+        setSourceKind(kind);
+        setPreparing(false);
+
+        timing.mark('editor visible');
+        console.info(
+          '[CK] First paint + real QR ready in',
+          Math.round(performance.now() - (timing.report()[0]?.startMs ?? 0)),
+          'ms (upload running in parallel)'
+        );
+      };
+
+      try {
+        await Promise.all([parseLocalPdf(), uploadWatcher.catch(() => {})]);
+      } catch (err) {
+        timing.mark('parse FAILED');
+        timing.report();
+        if (openReqIdRef.current === reqId) {
+          setError(err instanceof Error ? err.message : 'Could not open PDF.');
+          setPreparing(false);
+          // Clean up reservation if local parsing failed before editor opened
+          handleChangeFileForUpload(reserved.id);
+          reservedSlotRef.current = null;
+          uploadPromiseRef.current = null;
+        }
       }
-
-      // ── Everything done — unlock Download button ───────────────────────
-      setOriginalRecord(uploadedRecord);
-      setGeneratedQrDataUrl(verifiedQr.pngDataUrl);
-      setQrModuleCount(verifiedQr.moduleCount);
-      setUploadPending(false);
-      setStep('qr', 'done');
-
-      timing.report(); // Print final table to console
     },
     [safeMargin, wordToPdfEnabled, setStep]
   );
@@ -443,56 +476,83 @@ export function DocumentQrEditor() {
     if (!selectedFile || !workingPdfBytes || !inspection || !pdfDocument) return;
     setUploadError(null);
     setUploadProgress(0);
+    setUploadSaved(false);
     setStep('uploading', 'running');
     setUploadPending(true);
 
     const reqId = openReqIdRef.current;
-    let uploadedRecord: CreatedQrRecord | null = null;
+    let reserved = reservedSlotRef.current;
+
+    if (!reserved || Date.now() >= reserved.expiresAt - 10_000) {
+      try {
+        reserved = await reserveUploadSlot({
+          fileName: selectedFile.name,
+          sizeBytes: selectedFile.size,
+          category: 'document',
+          mimeType: selectedFile.type || 'application/pdf',
+        });
+        if (openReqIdRef.current !== reqId) {
+          void handleChangeFileForUpload(reserved.id);
+          return;
+        }
+        reservedSlotRef.current = reserved;
+        const verifiedQr = generateVerifiedQr({
+          shortUrl: reserved.shortUrl,
+          sizePx: 1000,
+          errorCorrection: 'M',
+          fgColor: '#0A1832',
+          bgColor: '#FFFFFF',
+          safeMargin,
+          strictMargin: true,
+        });
+        setGeneratedQrDataUrl(verifiedQr.pngDataUrl);
+        setQrModuleCount(verifiedQr.moduleCount);
+        setOriginalRecord({
+          id: reserved.id,
+          type: 'document',
+          shortUrl: reserved.shortUrl,
+          deleteToken: reserved.deleteToken,
+          originalName: selectedFile.name,
+          sizeBytes: selectedFile.size,
+          createdAt: Date.now(),
+        });
+      } catch (err) {
+        if (openReqIdRef.current === reqId) {
+          setStep('uploading', 'error');
+          setUploadError(err instanceof Error ? err.message : 'Could not reserve upload slot.');
+          setUploadPending(false);
+        }
+        return;
+      }
+    }
+
+    const managed = startManagedReservedUpload({
+      reserved,
+      file: selectedFile,
+      category: 'document',
+      onProgress: (pct) => {
+        if (openReqIdRef.current === reqId) setUploadProgress(pct);
+      },
+    });
+    uploadPromiseRef.current = managed.promise;
+
     try {
-      uploadedRecord = await uploadFileWithProgress({
-        file: selectedFile,
-        category: 'document',
-        turnstileToken: '',
-        onProgress: (pct) => {
-          if (openReqIdRef.current === reqId) setUploadProgress(pct);
-        },
-      });
+      const confirmedRecord = await managed.promise;
+      if (openReqIdRef.current !== reqId) return;
+      setOriginalRecord((prev) => ({
+        ...confirmedRecord,
+        deleteToken: confirmedRecord.deleteToken || prev?.deleteToken || reserved!.deleteToken,
+      }));
+      setUploadPending(false);
+      setUploadSaved(true);
+      setStep('uploading', 'done');
     } catch (err) {
-      setStep('uploading', 'error');
+      if ((err as Error)?.name === 'AbortError') return;
       if (openReqIdRef.current === reqId) {
+        setStep('uploading', 'error');
         setUploadError(err instanceof Error ? err.message : 'Upload failed. Please retry.');
         setUploadPending(false);
       }
-      return;
-    }
-    if (openReqIdRef.current !== reqId) {
-      void deleteUploadedItem(uploadedRecord.id, uploadedRecord.deleteToken).catch(() => {});
-      return;
-    }
-    setStep('uploading', 'done');
-
-    // Regenerate QR with real short URL
-    setStep('qr', 'running');
-    try {
-      const verifiedQr = generateVerifiedQr({
-        shortUrl: uploadedRecord.shortUrl,
-        sizePx: 1000,
-        errorCorrection: 'M',
-        fgColor: '#0A1832',
-        bgColor: '#FFFFFF',
-        safeMargin,
-        strictMargin: true,
-      });
-      setOriginalRecord(uploadedRecord);
-      setGeneratedQrDataUrl(verifiedQr.pngDataUrl);
-      setQrModuleCount(verifiedQr.moduleCount);
-      setUploadPending(false);
-      setStep('qr', 'done');
-    } catch (err) {
-      setStep('qr', 'error');
-      setError(err instanceof Error ? err.message : 'QR generation failed.');
-      setOriginalRecord(uploadedRecord);
-      setUploadPending(false);
     }
   }, [selectedFile, workingPdfBytes, inspection, pdfDocument, safeMargin, setStep]);
 
@@ -549,7 +609,7 @@ export function DocumentQrEditor() {
       !selectedFile ||
       placements.length === 0 ||
       deletedMessage ||
-      uploadPending
+      uploadError
     ) {
       return;
     }
@@ -558,6 +618,7 @@ export function DocumentQrEditor() {
     setGenerating(true);
 
     try {
+      // Build the final PDF in the browser right away
       const generated = await generateDocumentWithOriginalQr({
         workingPdfBytes,
         originalRecord,
@@ -575,11 +636,29 @@ export function DocumentQrEditor() {
       setGeneratedQrDataUrl(generated.qrPngDataUrl);
       setFinalPdfUrl(blobUrl);
       setFinalPdfFilename(generated.outputFilename);
+
+      // Never hand over a PDF whose QR points to an unconfirmed file:
+      // if upload is still in flight, wait for server confirmation first.
+      if (uploadPending && uploadPromiseRef.current) {
+        setWaitingForUpload(true);
+        try {
+          const confirmed = await uploadPromiseRef.current;
+          setOriginalRecord((prev) => ({
+            ...confirmed,
+            deleteToken: confirmed.deleteToken || prev?.deleteToken || originalRecord.deleteToken,
+          }));
+        } finally {
+          setWaitingForUpload(false);
+        }
+      }
+
+      markManagedUploadDownloaded(originalRecord.id);
       setSavedPdfReady(true);
       triggerBlobDownload(blobUrl, generated.outputFilename);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to embed QR code into PDF.');
     } finally {
+      setWaitingForUpload(false);
       setGenerating(false);
     }
   };
@@ -820,10 +899,27 @@ export function DocumentQrEditor() {
             <StepStatusBar steps={steps} uploadPct={uploadProgress} />
           )}
 
+          {bgToast && (
+            <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 text-xs text-amber-800 dark:text-amber-300">
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+              <span>{bgToast}</span>
+            </div>
+          )}
+
           {error && (
             <div className="flex items-start gap-2 bg-rose-500/10 border border-rose-500/25 rounded-xl p-3 text-xs text-rose-700 dark:text-rose-300">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <span className="flex-1">{error}</span>
+              {selectedFile && selectedKind && (
+                <button
+                  type="button"
+                  onClick={() => void openDocumentSession(selectedFile, selectedKind, '')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 font-semibold text-[11px] cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
+              )}
             </div>
           )}
 
@@ -857,13 +953,29 @@ export function DocumentQrEditor() {
   // ── Editor view ────────────────────────────────────────────────────────────
   return (
     <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-2.5 space-y-2">
-      {/* Background upload status banner */}
-      {uploadPending && !uploadError && (
+      {/* Background upload status chip */}
+      {(uploadPending || uploadSaved) && !uploadError && (
         <div className="ck-card-compact px-3 py-1.5 flex flex-wrap items-center gap-2">
           <StepStatusBar steps={steps} uploadPct={uploadProgress} />
-          <p className="text-[11px] ck-text-muted ml-auto">
-            Preview is live. Download unlocks when upload completes.
-          </p>
+          <span
+            className={`ml-auto inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              uploadPending
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            {uploadPending ? (
+              <>
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>Saving {uploadProgress}%…</span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="w-3 h-3" />
+                <span>Saved</span>
+              </>
+            )}
+          </span>
         </div>
       )}
 
@@ -881,7 +993,7 @@ export function DocumentQrEditor() {
             className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 font-semibold text-[11px] transition cursor-pointer shrink-0"
           >
             <RefreshCw className="w-3 h-3" />
-            Retry
+            Retry upload
           </button>
         </div>
       )}
@@ -893,10 +1005,13 @@ export function DocumentQrEditor() {
         qrModuleCount={qrModuleCount}
         documentName={selectedFile?.name || 'Place the QR on your PDF'}
         sourceKindLabel={sourceKind === 'word' ? 'Converted from Word' : null}
-        isGeneratingQr={uploadPending}
+        isGeneratingQr={false}
         safeMargin={safeMargin}
         onSafeMarginChange={setSafeMargin}
         downloading={generating}
+        waitingForUpload={waitingForUpload}
+        uploadProgress={uploadProgress}
+        uploadBlocked={Boolean(uploadError)}
         downloadSuccess={savedPdfReady}
         downloadError={error}
         onDownloadAgain={
